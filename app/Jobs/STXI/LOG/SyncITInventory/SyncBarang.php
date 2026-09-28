@@ -434,6 +434,7 @@ class SyncBarang implements ShouldQueue
                         'status' => $statusFlag,
                         'is_failed' => $isfailed,
                         'data' => [
+                            'data' => $listDataBarang,
                             'status' => $status,
                             'total' => count($listDataBarang),
                             'processed' => $processed,
