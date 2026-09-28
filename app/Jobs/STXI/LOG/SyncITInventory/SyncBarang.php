@@ -319,7 +319,7 @@ class SyncBarang implements ShouldQueue
                             'PRICE' => $barang['HARGA PENYERAHAN'] == 0
                                 ? round((float) $barang['CIF'] / (int) $barang['JUMLAH SATUAN'], 4)
                                 : round((float) $barang['HARGA PENYERAHAN'] / (int) $barang['JUMLAH SATUAN'], 4),
-                            'TTLAMOUNT' => round((float) $barang['HARGA PENYERAHAN'], 4) === 0
+                            'TTLAMOUNT' => round((float) $barang['HARGA PENYERAHAN'], 4) == 0
                                 ? round((float) $barang['CIF'], 4)
                                 : round((float) $barang['HARGA PENYERAHAN'], 4),
                             'TAXINV' => '',
@@ -348,7 +348,7 @@ class SyncBarang implements ShouldQueue
                             'PRICE' => $barang['HARGA PENYERAHAN'] == 0
                                 ? round((float) $barang['CIF'] / (int) $barang['JUMLAH SATUAN'], 4)
                                 : round((float) $barang['HARGA PENYERAHAN'] / (int) $barang['JUMLAH SATUAN'], 4),
-                            'TTLAMOUNT' => round((float) $barang['HARGA PENYERAHAN'], 4) === 0
+                            'TTLAMOUNT' => round((float) $barang['HARGA PENYERAHAN'], 4) == 0
                                 ? round((float) $barang['CIF'], 4)
                                 : round((float) $barang['HARGA PENYERAHAN'], 4),
                             'TAXINV' => '',
