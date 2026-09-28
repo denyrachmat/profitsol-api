@@ -316,7 +316,7 @@ class SyncBarang implements ShouldQueue
                             'UOM' => $barang['KODE SATUAN'],
                             'TTLQTY' => $barang['JUMLAH SATUAN'],
                             'CURCD' => $this->header['KODE VALUTA'],
-                            'PRICE' => $barang['HARGA PENYERAHAN'] === 0
+                            'PRICE' => $barang['HARGA PENYERAHAN'] == 0
                                 ? round((float) $barang['CIF'] / (int) $barang['JUMLAH SATUAN'], 4)
                                 : round((float) $barang['HARGA PENYERAHAN'] / (int) $barang['JUMLAH SATUAN'], 4),
                             'TTLAMOUNT' => round((float) $barang['HARGA PENYERAHAN'], 4) === 0
@@ -345,7 +345,7 @@ class SyncBarang implements ShouldQueue
                             'UOM' => $barang['KODE SATUAN'],
                             'TTLQTY' => $barang['JUMLAH SATUAN'],
                             'CURCD' => $this->header['KODE VALUTA'],
-                            'PRICE' => $barang['HARGA PENYERAHAN'] === 0
+                            'PRICE' => $barang['HARGA PENYERAHAN'] == 0
                                 ? round((float) $barang['CIF'] / (int) $barang['JUMLAH SATUAN'], 4)
                                 : round((float) $barang['HARGA PENYERAHAN'] / (int) $barang['JUMLAH SATUAN'], 4),
                             'TTLAMOUNT' => round((float) $barang['HARGA PENYERAHAN'], 4) === 0
@@ -367,7 +367,7 @@ class SyncBarang implements ShouldQueue
                 }
             }
 
-            logger('processedBarang : ' . json_encode($barang));
+            // logger('processedBarang : ' . json_encode($barang));
             if ($this->typeBC['type'] === 'INC') {
                 $chunkSize = 50;
 
