@@ -367,7 +367,7 @@ class SyncBarang implements ShouldQueue
                 }
             }
 
-            // logger('processedBarang : ' . json_encode($processedBarang));
+            logger('processedBarang : ' . json_encode($processedBarang));
             if ($this->typeBC['type'] === 'INC') {
                 $chunkSize = 50;
 
