@@ -280,22 +280,32 @@ class SyncBarang implements ShouldQueue
                 $getBarang = BARANGCEISA::where('NOMOR AJU', $this->header['NOMOR AJU'])
                     ->get()
                     ->toArray();
+
+                $megaByItem = [];
+                foreach ($checkBCDocOnMega as $megaItem) {
+                    $megaByItem[trim($megaItem->ITMCD)] = $megaItem;
+                }
+
                 $processedBarang = [];
                 foreach ($getBarang as $key => $barang) {
                     $wmsLoc = DB::connection('sqlsrv_mega_db')
                         ->table('Z_STXI_TBL_WMSLOC')
                         ->where('ITMCD', trim($barang['KODE BARANG']))
                         ->first();
-                    $this->sendNotification($getBarang, $barang, 'Cannot found data on mega, use Ceisa Export processing, processing data.', false, $key + 1);
+                    $this->sendNotification([], $barang, 'Cannot found data on mega, use Ceisa Export processing, processing data.', false, $key + 1);
 
-                    $getBarangDataOnMega = array_filter($checkBCDocOnMega, function ($item) use ($barang) {
-                        return trim($item->ITMCD) === trim($barang['KODE BARANG']);
-                    });
-                    $firstItem = reset($getBarangDataOnMega);
-                    $loccd = $this->mode === 'export_only' && $firstItem !== false ? $firstItem->LOCCD : 'STX-I';
-                    $bsgrp = $this->mode === 'export_only' && $firstItem !== false ? $firstItem->BSGRP : 'LAIN NYA';
-                    $doccd = $this->mode === 'export_only' && $firstItem !== false ? $firstItem->DOCCD : '';
-                    $docno = $this->mode === 'export_only' && $firstItem !== false ? $firstItem->DOCNO : '';
+                    $firstItem = $megaByItem[trim($barang['KODE BARANG'])] ?? null;
+                    $loccd = $this->mode === 'export_only' && $firstItem !== null ? $firstItem->LOCCD : 'STX-I';
+                    $bsgrp = $this->mode === 'export_only' && $firstItem !== null ? $firstItem->BSGRP : 'LAIN NYA';
+                    $doccd = $this->mode === 'export_only' && $firstItem !== null ? $firstItem->DOCCD : '';
+                    $docno = $this->mode === 'export_only' && $firstItem !== null ? $firstItem->DOCNO : '';
+
+                    $jumlahSatuan = (int) ($barang['JUMLAH SATUAN'] ?? 0);
+                    $cif = (float) $barang['CIF'];
+                    $hargaPenyerahan = (float) $barang['HARGA PENYERAHAN'];
+                    $price = $hargaPenyerahan == 0
+                        ? round($jumlahSatuan != 0 ? $cif / $jumlahSatuan : $cif, 4)
+                        : round($jumlahSatuan != 0 ? $hargaPenyerahan / $jumlahSatuan : $hargaPenyerahan, 4);
 
                     if ($this->typeBC['type'] === 'INC') {
                         $barang['KODE SATUAN'] = $barang['KODE SATUAN'] !== 'PCE' ? $barang['KODE SATUAN'] : 'PIECE';
@@ -316,9 +326,7 @@ class SyncBarang implements ShouldQueue
                             'UOM' => $barang['KODE SATUAN'],
                             'TTLQTY' => $barang['JUMLAH SATUAN'],
                             'CURCD' => $this->header['KODE VALUTA'],
-                            'PRICE' => $barang['HARGA PENYERAHAN'] == 0
-                                ? round((float) $barang['CIF'] / (int) $barang['JUMLAH SATUAN'], 4)
-                                : round((float) $barang['HARGA PENYERAHAN'] / (int) $barang['JUMLAH SATUAN'], 4),
+                            'PRICE' => $price,
                             'TTLAMOUNT' => round((float) $barang['HARGA PENYERAHAN'], 4) == 0
                                 ? round((float) $barang['CIF'], 4)
                                 : round((float) $barang['HARGA PENYERAHAN'], 4),
@@ -345,9 +353,7 @@ class SyncBarang implements ShouldQueue
                             'UOM' => $barang['KODE SATUAN'],
                             'TTLQTY' => $barang['JUMLAH SATUAN'],
                             'CURCD' => $this->header['KODE VALUTA'],
-                            'PRICE' => $barang['HARGA PENYERAHAN'] == 0
-                                ? round((float) $barang['CIF'] / (int) $barang['JUMLAH SATUAN'], 4)
-                                : round((float) $barang['HARGA PENYERAHAN'] / (int) $barang['JUMLAH SATUAN'], 4),
+                            'PRICE' => $price,
                             'TTLAMOUNT' => round((float) $barang['HARGA PENYERAHAN'], 4) == 0
                                 ? round((float) $barang['CIF'], 4)
                                 : round((float) $barang['HARGA PENYERAHAN'], 4),
@@ -390,7 +396,7 @@ class SyncBarang implements ShouldQueue
                 }
             }
 
-            $this->sendNotification($processedBarang, $processedBarang[0], 'Cannot found data on mega, use Ceisa Export processing, processing data.', true, count($processedBarang), true);
+            $this->sendNotification($processedBarang, $processedBarang[0] ?? null, 'Cannot found data on mega, use Ceisa Export processing, processing data.', true, count($processedBarang), true);
 
             // Sync data ke table document
             SyncDocument::dispatch($this->header, $this->typeBC, $this->dataTemp, [
