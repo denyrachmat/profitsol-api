@@ -181,8 +181,8 @@ class SyncHeader implements ShouldQueue
             '23' => ['type' => 'INC', 'code' => 'BC2.3'],  // Pemasukan barang ke Kawasan Berikat
             '25' => ['type' => 'INC', 'code' => 'BC2.5'],  // Pengeluaran dari Kawasan Berikat ke DPIL (Fungsi masuk ke lokal)
             '27I' => ['type' => 'INC', 'code' => 'BC2.7I'],  // Pemasukan dari Kawasan Berikat lain
-            '28' => ['type' => 'INC', 'code' => 'BC2.8'],  // Pemasukan ke Gudang Berikat
             '40' => ['type' => 'INC', 'code' => 'BC4.0'],  // Pemasukan dari DPIL ke Kawasan Berikat
+            '28' => ['type' => 'OUT', 'code' => 'BC2.8'],  // Pengeluaran ke Gudang Berikat
             '331' => ['type' => 'OUT', 'code' => 'P3BET'],  // Pemberitahuan Pemasukan/Pengeluaran Barang Eks Teroris/Tertentu
             '27' => ['type' => 'OUT', 'code' => 'BC2.7'],  // Pengeluaran dari Kawasan Berikat ke KB lainnya
             '30' => ['type' => 'OUT', 'code' => 'BC3.0'],  // Ekspor (Pengeluaran) -> DIUBAH ke OUT
