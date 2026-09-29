@@ -52,12 +52,20 @@ class SyncEntitas implements ShouldQueue
                         $supplier = $entitas['NAMA ENTITAS'];
                     } elseif (in_array($entitas['KODE ENTITAS'], ['8'])) {
                         $penerima = $entitas['NAMA ENTITAS'];
-                    }                    
+                    }
                 } else {
-                    if (in_array($entitas['KODE ENTITAS'], ['7'])) {
-                        $pengirim = $entitas['NAMA ENTITAS'];
-                    } elseif (in_array($entitas['KODE ENTITAS'], ['8'])) {
-                        $penerima = $entitas['NAMA ENTITAS'];
+                    if (in_array($this->typeBC['code'], ['BC2.8'])) {
+                        if (in_array($entitas['KODE ENTITAS'], ['1'])) {
+                            $pengirim = $entitas['NAMA ENTITAS'];
+                        } elseif (in_array($entitas['KODE ENTITAS'], ['7    '])) {
+                            $penerima = $entitas['NAMA ENTITAS'];
+                        }
+                    } else {
+                        if (in_array($entitas['KODE ENTITAS'], ['7'])) {
+                            $pengirim = $entitas['NAMA ENTITAS'];
+                        } elseif (in_array($entitas['KODE ENTITAS'], ['8'])) {
+                            $penerima = $entitas['NAMA ENTITAS'];
+                        }
                     }
                 }
             }
