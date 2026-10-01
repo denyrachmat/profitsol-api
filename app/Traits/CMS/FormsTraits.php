@@ -140,6 +140,47 @@ trait FormsTraits
         return $hasil;
     }
 
+    /**
+     * Attach the form-level category tags (Create Forms Content) to a
+     * collection/array of cms_form_mstr_title rows. Forms use a dedicated
+     * CMS_FORM_TAGS_LIST gencode (pgm_value = form id, pgm_value2 = tag),
+     * separate from the front page's FP_TAGS_LIST.
+     */
+    public function attachFormTags($items)
+    {
+        $collection = $items instanceof \Illuminate\Support\Collection ? $items : collect($items);
+
+        return $collection->map(function ($item) {
+            $id = is_array($item) ? ($item['id'] ?? null) : ($item->id ?? null);
+
+            $tagsData = $this->getDataGencode(
+                'CMS_FORM_TAGS_LIST',
+                ['pgm_value' => (string) $id],
+                ['tags' => 'pgm_value2|string'],
+                [],
+                false,
+                false
+            );
+
+            $tags = [];
+            if (!empty($tagsData)) {
+                foreach ($tagsData as $tagItem) {
+                    if (isset($tagItem['tags'])) {
+                        $tags[] = $tagItem['tags'];
+                    }
+                }
+            }
+
+            if (is_array($item)) {
+                $item['tags'] = $tags;
+            } else {
+                $item->tags = $tags;
+            }
+
+            return $item;
+        });
+    }
+
     public function convertToFE($data, $withAns = false): array
     {
         $hasil = [];

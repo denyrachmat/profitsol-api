@@ -96,6 +96,29 @@ class FormController extends BaseController
             ]);
         }
 
+        // Form-level category tags (Create Forms Content). Forms keep their own
+        // vocabulary (CMS_FORM_TAGS) and assignment list (CMS_FORM_TAGS_LIST),
+        // fully separate from the front page's FP_POST_TAGS/FP_TAGS_LIST.
+        if ($request->has('tags') && is_array($request->tags)) {
+            PortalGencode::where('pgm_code', 'CMS_FORM_TAGS_LIST')
+                ->where('pgm_value', $insertMaster->id)
+                ->delete();
+
+            $cleanTags = array_values(array_unique(array_filter($request->tags, function ($tag) {
+                return $tag !== null && $tag !== '';
+            })));
+
+            foreach ($cleanTags as $tag) {
+                PortalGencode::create([
+                    'pgm_code' => 'CMS_FORM_TAGS_LIST',
+                    'pgm_value' => $insertMaster->id,
+                    'pgm_value2' => $tag,
+                    'pgm_desc' => 'Form tags assignment',
+                    'pgm_created_by' => $request->header('username'),
+                ]);
+            }
+        }
+
         if (isset($request->idRef) && !empty($request->idRef)) {
             // FormMaster::where('cfmt_id', $request->idRef)->delete();
         }
@@ -1077,6 +1100,9 @@ class FormController extends BaseController
             ])->where('cfmt_quiz_flag', 0)
                 ->orderBy('cms_form_mstr_title.created_at', 'desc')
                 ->get();
+
+            // Attach the form-level category tags so the list can show them.
+            $data = $this->attachFormTags($data);
         }
 
         $hasilHeader = $this->getHeaderAllForms($data->toArray());
@@ -1701,12 +1727,13 @@ A <block> is:
 ALLOWED TYPES AND CONTENT FIELDS (use ONLY these):
 - text:       { "body": "<HTML: <p>, <strong>, <em>, <ul>/<li>, <a href>" }
 - html:       { "body": "<raw HTML>", "padding": "", "customCss": "" }
-- image:      { "src": "<image URL>", "alt": "", "caption": "", "width": "100", "height": null }
+- image:      { "src": "<image URL>", "alt": "", "caption": "", "width": "100", "height": null, "fit": "contain|cover|fill", "fillHeight": false }
 - button:     { "label": "...", "url": "...", "color": "primary|secondary|accent|positive|negative|info|warning|dark", "variant": "flat|outline|unelevated|push|round|square", "size": "sm|md|lg|xl", "align": "left|center|right", "icon": null, "iconPosition": "left|right", "menuItems": [ { "type": "url", "label": "...", "icon": null, "url": "..." } ] }  (menuItems optional; when non-empty the button becomes a dropdown. AI must only use type "url")
 - divider:    { "style": "solid|dashed|dotted", "thickness": 1, "color": "#e0e0e0", "marginY": 16 }
 - spacer:     { "height": 40 }
 - columns:    { "columns": [ { "size": <1-12>, "children": [ <block>, ... ] }, ... ], "gap": "none|sm|md|lg", "rowGap": "none|sm|md|lg" }
-- container:  { "children": [ <block>, ... ], "background": "#ffffff", "padding": "16px", "borderRadius": "8px", "contentAlign": "left|center|right", "maxWidth": "", "rowGap": "none|sm|md|lg", "bgFullWidth": false }
+- container:  { "children": [ <block>, ... ], "background": "#ffffff", "padding": "16px", "borderRadius": "8px", "contentAlign": "left|center|right", "maxWidth": "", "rowGap": "none|sm|md|lg", "bgFullWidth": false, "bgScrim": "" }
+  Container background layers: a CHILD image or html with "pinBackground": true renders behind the container's other content (set that image's "fillHeight": true and "fit": "cover"). Only ONE pinned layer per container. "bgScrim" is an overlay tint over pinned backgrounds (e.g. "rgba(0,0,0,0.35)") so text stays readable; leave "" otherwise.
 - carousel:   { "slides": [ { "children": [ <block>, ... ] }, ... ], "height": "300px", "navigation": true, "arrows": true, "autoplay": false, "autoplaySpeed": 5, "infinite": true, "transition": "slide-right" }
 - card:       { "title": "...", "subtitle": "...", "image": "<url>", "imageHeight": "160px", "icon": "<material icon name>", "buttonLabel": "", "buttonUrl": "", "background": "#0b3d2e", "textColor": "#ffffff", "borderRadius": "16px", "padding": "20px 16px", "align": "left|center|right" }
 - list:       { "items": [ { "icon": "<material icon>", "title": "...", "desc": "...", "url": "" } ], "dividers": true, "showIcon": true }
@@ -2140,7 +2167,7 @@ PROMPT;
         return [
             'text' => ['body'],
             'html' => ['body', 'padding', 'customCss'],
-            'image' => ['src', 'alt', 'caption', 'width', 'height'],
+            'image' => ['src', 'alt', 'caption', 'width', 'height', 'fit', 'fillHeight'],
             'button' => [
                 'label', 'url', 'color', 'customColor', 'labelColor', 'customLabelColor',
                 'variant', 'size', 'align', 'btnWidth', 'customWidth', 'customHeight',
@@ -2164,7 +2191,7 @@ PROMPT;
             'sharepoint' => ['title', 'source', 'siteName', 'folderPath', 'layout'],
             'container' => [
                 'background', 'padding', 'borderRadius', 'children', 'contentAlign',
-                'containerAlign', 'maxWidth', 'rowGap', 'bgFullWidth', 'position',
+                'containerAlign', 'maxWidth', 'rowGap', 'bgFullWidth', 'bgScrim', 'position',
                 'top', 'left', 'right', 'bottom', 'zIndex', 'width',
             ],
             'list' => [
@@ -2304,6 +2331,9 @@ PROMPT;
         // anchorId is deliberately not in the per-type whitelist; it is a
         // builder-level field allowed on every block type (scroll targets).
         $allowed[] = 'anchorId';
+        // pinBackground is likewise builder-level: a container child with it
+        // set renders behind the container's other content (bg layer).
+        $allowed[] = 'pinBackground';
         $filtered = array_intersect_key($content, array_flip($allowed));
 
         // Nested block containers.
@@ -2419,6 +2449,11 @@ PROMPT;
             } else {
                 unset($filtered['anchorId']);
             }
+        }
+
+        // Background pin flag (container children): coerce to a strict bool.
+        if (array_key_exists('pinBackground', $filtered)) {
+            $filtered['pinBackground'] = (bool) $filtered['pinBackground'];
         }
 
         // URL-bearing scalar fields.
@@ -2670,6 +2705,10 @@ PROMPT;
         }
 
 
+        // Attach the form-level category tags (Create Forms Content) so the
+        // editor can prefill them. Pages/posts already return tags above.
+        $data = $this->attachFormTags(collect([$data]))->first();
+
         $hasilHeader = $this->getHeaderAllForms([$data->toArray()]);
 
         $hasil = [
@@ -2680,6 +2719,56 @@ PROMPT;
         return response([
             'status' => count($hasil) > 0,
             'data' => $hasil
+        ]);
+    }
+
+    /**
+     * Look up forms (Create Forms Content) by category tag. Tags are stored in
+     * the dedicated CMS_FORM_TAGS_LIST gencode as pgm_value (form id) ->
+     * pgm_value2 (tag). Defaults to flag 0 (forms); pass ?flag=1|2|3 to target
+     * quizzes/pages/posts.
+     */
+    public function formsByCategory(Request $request, $category = '')
+    {
+        $category = trim((string) $category);
+        $flag = $request->has('flag') ? (int) $request->flag : 0;
+
+        $data = FormMasterTitle::with([
+            'formMaster' => function ($f) {
+                $f->where('cfm_parent_id', 0);
+                $f->with('formDetail.formAnswer');
+                $f->with('allChildrenContent.formDetail.formAnswer');
+                $f->orderBy('cfm_seq_name', 'asc');
+            }
+        ])
+            ->where('cfmt_quiz_flag', $flag)
+            ->when($category !== '' && $category !== 'all', function ($q) use ($category) {
+                $q->whereExists(function ($sub) use ($category) {
+                    $sub->select(DB::raw(1))
+                        ->from('STX_PORTAL.dbo.portal_gencode_mstr as pgTags')
+                        ->whereColumn('pgTags.pgm_value', 'cms_form_mstr_title.id')
+                        ->where('pgTags.pgm_code', 'CMS_FORM_TAGS_LIST')
+                        ->whereRaw('CAST(pgTags.pgm_value2 AS varchar(max)) = ?', [$category]);
+                });
+            })
+            ->orderBy('cms_form_mstr_title.created_at', 'desc')
+            ->get();
+
+        $data = $this->attachFormTags($data);
+
+        $hasil = [];
+        foreach ($this->getHeaderAllForms($data->toArray()) as $value) {
+            $hasil[] = [
+                'label' => $value['title'] . ' (' . count($value['forms']) . ' Rows Content)',
+                'value' => $value,
+            ];
+        }
+
+        return response([
+            'status' => count($hasil) > 0,
+            'category' => $category,
+            'flag' => $flag,
+            'data' => $hasil,
         ]);
     }
 
@@ -2769,9 +2858,22 @@ PROMPT;
         if (!empty($checkSetup['approvalConditions']) && is_array($checkSetup['approvalConditions'])) {
             $fieldId = $checkSetup['approvalConditionField'] ?? null;
             if (!$fieldId && !empty($checkSetup['defaultFilterData']) && is_array($checkSetup['defaultFilterData'])) {
-                $firstFilter = $checkSetup['defaultFilterData'][0];
-                $colVal = $firstFilter['cols']['value'] ?? $firstFilter['cols']['field'] ?? $firstFilter['cols']['cols'] ?? null;
-                if ($colVal) $fieldId = str_replace('CMS_REPORT_', '', $colVal);
+                $filters = $checkSetup['defaultFilterData'];
+                $roleId = trim((string) $request->header('roleid'));
+                // Prefer the role-scoped filter matching the current role; entries
+                // without a role restriction apply to everyone (backward compatible).
+                $matching = array_values(array_filter($filters, function ($f) use ($roleId) {
+                    $roles = $f['roles'] ?? [];
+                    if (empty($roles) || !is_array($roles)) {
+                        return true;
+                    }
+                    return $roleId !== '' && in_array($roleId, array_map('strval', $roles), true);
+                }));
+                $firstFilter = $matching[0] ?? ($filters[0] ?? null);
+                if (!empty($firstFilter)) {
+                    $colVal = $firstFilter['cols']['value'] ?? $firstFilter['cols']['field'] ?? $firstFilter['cols']['cols'] ?? null;
+                    if ($colVal) $fieldId = str_replace('CMS_REPORT_', '', $colVal);
+                }
             }
             if ($fieldId) {
                 $fieldKey = 'CMS_REPORT_' . $fieldId;
