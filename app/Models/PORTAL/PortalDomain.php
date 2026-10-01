@@ -16,5 +16,10 @@ class PortalDomain extends Model
         'pd_prefix_db',
         'pd_img',
         'pd_base_color',
+        'pd_fe_config',
+    ];
+
+    protected $casts = [
+        'pd_fe_config' => 'array',
     ];
 }

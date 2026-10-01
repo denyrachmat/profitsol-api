@@ -76,7 +76,27 @@ class InstallController extends Controller
             'app_name' => 'required|string|max:100',
             'app_url' => 'required|url|max:255',
             'app_env' => 'required|in:local,production',
+            'frontend_config' => 'nullable|array',
         ];
+        $frontendEnvKeys = [
+            'APP_NAME' => 'FE_APP_NAME',
+            'APP_LOGO' => 'FE_APP_LOGO',
+            'BASE_COLOR' => 'FE_BASE_COLOR',
+            'MS_CLIENTID' => 'FE_MS_CLIENTID',
+            'MS_AUTHORITY' => 'FE_MS_AUTHORITY',
+            'GRAPH_API' => 'FE_GRAPH_API',
+            'SHAREPOINT_URL' => 'FE_SHAREPOINT_URL',
+            'SOCKET_URL' => 'FE_SOCKET_URL',
+            'INTRANET_URL' => 'FE_INTRANET_URL',
+            'VAPID_KEY' => 'FE_VAPID_KEY',
+        ];
+        foreach ($frontendEnvKeys as $key => $envKey) {
+            $rule = 'nullable|string|max:2048';
+            if (in_array($key, ['APP_LOGO', 'MS_AUTHORITY', 'GRAPH_API', 'SHAREPOINT_URL', 'SOCKET_URL', 'INTRANET_URL'], true)) {
+                $rule .= '|url:http,https';
+            }
+            $rules["frontend_config.{$key}"] = $rule;
+        }
         foreach ($groups as $key => $group) {
             $rules["db.{$key}.driver"] = 'required|string|in:sqlsrv,mysql,pgsql,sqlite';
             $rules["db.{$key}.host"] = 'required_unless:db.'.$key.'.driver,sqlite|string|max:255|nullable';
@@ -138,6 +158,12 @@ class InstallController extends Controller
             $values[$prefix.'DATABASE'] = $cfg['database'];
             $values[$prefix.'USERNAME'] = $cfg['username'] ?? '';
             $values[$prefix.'PASSWORD'] = $cfg['password'] ?? '';
+        }
+        foreach ($frontendEnvKeys as $key => $envKey) {
+            $values[$envKey] = $data['frontend_config'][$key] ?? '';
+        }
+        if (empty($values['FE_APP_NAME'])) {
+            $values['FE_APP_NAME'] = $data['app_name'];
         }
 
         try {
@@ -235,6 +261,16 @@ class InstallController extends Controller
         $env['APP_NAME'] = $env['APP_NAME'] ?? 'ProfitSol';
         $env['APP_URL'] = $env['APP_URL'] ?? request()->getSchemeAndHttpHost();
         $env['APP_ENV'] = $env['APP_ENV'] ?? 'production';
+        $env['FE_APP_NAME'] = $env['FE_APP_NAME'] ?? $env['APP_NAME'];
+        $env['FE_APP_LOGO'] = $env['FE_APP_LOGO'] ?? '';
+        $env['FE_BASE_COLOR'] = $env['FE_BASE_COLOR'] ?? '#027be3';
+        $env['FE_MS_CLIENTID'] = $env['FE_MS_CLIENTID'] ?? '';
+        $env['FE_MS_AUTHORITY'] = $env['FE_MS_AUTHORITY'] ?? '';
+        $env['FE_GRAPH_API'] = $env['FE_GRAPH_API'] ?? 'https://graph.microsoft.com/v1.0/';
+        $env['FE_SHAREPOINT_URL'] = $env['FE_SHAREPOINT_URL'] ?? 'https://graph.microsoft.com/v1.0/sites/root?select=id,drive';
+        $env['FE_SOCKET_URL'] = $env['FE_SOCKET_URL'] ?? '';
+        $env['FE_INTRANET_URL'] = $env['FE_INTRANET_URL'] ?? '';
+        $env['FE_VAPID_KEY'] = $env['FE_VAPID_KEY'] ?? '';
 
         foreach (Installer::coreDatabases() as $group) {
             $p = $group['prefix'];

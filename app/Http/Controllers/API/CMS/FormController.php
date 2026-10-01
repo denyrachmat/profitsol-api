@@ -25,7 +25,7 @@ use App\Models\CMS\FormAMSMapDet;
 use App\Models\PORTAL\PortalNotif;
 use App\Models\PORTAL\PortalGencode;
 use App\Models\MRS\MRSReportMstr;
-
+use App\Support\SqlDialect;
 
 use App\Http\Requests\MRS\ReportCreateRequest;
 use App\Traits\CMS\FormsTraits;
@@ -190,7 +190,7 @@ class FormController extends BaseController
 
                         $getReport = MRSReportMstr::where('mrm_url_gen', 'cms')
                             // ->where('mrm_name', $request->title . ' History')
-                            ->whereRaw("CAST(mrm_query AS NVARCHAR(MAX)) = CAST(? AS NVARCHAR(MAX))", [$setupId])
+                            ->whereRaw(SqlDialect::castText('mrm_query', 'sqlsrv_mrs') . ' = ' . SqlDialect::castText('?', 'sqlsrv_mrs'), [$setupId])
                             ->where('mrm_url_gen', 'cms')
                             ->first();
 
@@ -496,8 +496,8 @@ class FormController extends BaseController
             $connectedMRS = $this->getConnectedMRS((string) $request->id);
             if (!empty($connectedMRS) && !empty($connectedMRS->id)) {
                 $periodRow = PortalGencode::where('pgm_code', 'MRS_FORM_PERIOD')
-                    ->whereRaw("CAST(pgm_value AS varchar(max)) = ?", [(string) $connectedMRS->id])
-                    ->whereRaw("CAST(pgm_value2 AS varchar(max)) = ?", [(string) $username])
+                    ->whereRaw(SqlDialect::castText('pgm_value', 'sqlsrv') . ' = ?', [(string) $connectedMRS->id])
+                    ->whereRaw(SqlDialect::castText('pgm_value2', 'sqlsrv') . ' = ?', [(string) $username])
                     ->first();
                 if (!empty($periodRow) && !empty($periodRow->pgm_value3)) {
                     $period = json_decode($periodRow->pgm_value3, true);
@@ -1396,8 +1396,8 @@ class FormController extends BaseController
             $periodUsername = $request->header('username');
             if (!empty($periodUsername)) {
                 $periodRow = PortalGencode::where('pgm_code', 'MRS_FORM_PERIOD')
-                    ->whereRaw("CAST(pgm_value AS varchar(max)) = ?", [(string) $connectedMRS->id])
-                    ->whereRaw("CAST(pgm_value2 AS varchar(max)) = ?", [(string) $periodUsername])
+                    ->whereRaw(SqlDialect::castText('pgm_value', 'sqlsrv') . ' = ?', [(string) $connectedMRS->id])
+                    ->whereRaw(SqlDialect::castText('pgm_value2', 'sqlsrv') . ' = ?', [(string) $periodUsername])
                     ->first();
                 if (!empty($periodRow) && !empty($periodRow->pgm_value3)) {
                     $period = json_decode($periodRow->pgm_value3, true);
@@ -2748,7 +2748,7 @@ PROMPT;
                         ->from('STX_PORTAL.dbo.portal_gencode_mstr as pgTags')
                         ->whereColumn('pgTags.pgm_value', 'cms_form_mstr_title.id')
                         ->where('pgTags.pgm_code', 'CMS_FORM_TAGS_LIST')
-                        ->whereRaw('CAST(pgTags.pgm_value2 AS varchar(max)) = ?', [$category]);
+                        ->whereRaw(SqlDialect::castText('pgTags.pgm_value2', 'sqlsrv_cms') . ' = ?', [$category]);
                 });
             })
             ->orderBy('cms_form_mstr_title.created_at', 'desc')

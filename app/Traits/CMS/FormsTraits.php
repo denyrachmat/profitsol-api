@@ -13,6 +13,7 @@ use App\Models\MRS\MRSReportMstr;
 use App\Models\PORTAL\PortalGencode;
 use App\Models\PORTAL\PortalApp;
 use App\Models\CMS\FormAnswerUserDet;
+use App\Support\SqlDialect;
 use Illuminate\Support\Facades\DB;
 
 use App\Traits\PORTAL\GencodeTraits;
@@ -336,8 +337,8 @@ trait FormsTraits
 
             if (isset($data['width']) && !empty($data['width'])) {
                 PortalGencode::where('pgm_code', 'CFM_STYLE_ATTR')
-                    ->where(DB::raw('CAST(pgm_value2 AS VARCHAR)'), 'width')
-                    ->where(DB::raw('CAST(pgm_value AS VARCHAR)'), (string) $insert->id)
+                    ->where(DB::raw(SqlDialect::castText('pgm_value2', 'sqlsrv')), 'width')
+                    ->where(DB::raw(SqlDialect::castText('pgm_value', 'sqlsrv')), (string) $insert->id)
                     ->delete();
 
                 PortalGencode::create([
@@ -351,8 +352,8 @@ trait FormsTraits
 
             if (isset($data['style']) && !empty($data['style'])) {
                 PortalGencode::where('pgm_code', 'CFM_STYLE_ATTR')
-                    ->where(DB::raw('CAST(pgm_value2 AS VARCHAR)'), 'style')
-                    ->where(DB::raw('CAST(pgm_value AS VARCHAR)'), (string) $insert->id)
+                    ->where(DB::raw(SqlDialect::castText('pgm_value2', 'sqlsrv')), 'style')
+                    ->where(DB::raw(SqlDialect::castText('pgm_value', 'sqlsrv')), (string) $insert->id)
                     ->delete();
 
                 PortalGencode::create([
@@ -519,7 +520,7 @@ trait FormsTraits
                 'cms_form_ans_user_det.p_u_username',
                 'cms_form_ans_user_det.cfm_id',
                 'cms_form_ans_user_det.cfmd_id',
-                DB::raw('CAST(cms_form_ans_user_det.cfm_val AS VARCHAR(MAX)) as cfm_val'),
+                DB::raw(SqlDialect::castText('cms_form_ans_user_det.cfm_val', 'sqlsrv_cms') . ' as cfm_val'),
                 'cms_form_ans_user_det.created_at',
                 'cfaud_batch',
                 'prh_prmid',
@@ -548,7 +549,7 @@ trait FormsTraits
                     'cms_form_ans_user_det.p_u_username',
                     'cms_form_ans_user_det.cfm_id',
                     'cms_form_ans_user_det.cfmd_id',
-                    DB::raw('CAST(cms_form_ans_user_det.cfm_val AS VARCHAR(MAX))'),
+                    DB::raw(SqlDialect::castText('cms_form_ans_user_det.cfm_val', 'sqlsrv_cms')),
                     'cms_form_ans_user_det.created_at',
                     'cfaud_batch',
                     'prh_prmid',
@@ -568,7 +569,7 @@ trait FormsTraits
             } else {
                 foreach (json_decode($columns) as $key => $Colvalue) {
 
-                    $dataContent = FormMaster::where(DB::raw('CAST(id AS VARCHAR)'), (string) $Colvalue->value)->first();
+                    $dataContent = FormMaster::where(DB::raw(SqlDialect::castText('id', 'sqlsrv_cms')), (string) $Colvalue->value)->first();
 
                     if (!empty($dataContent)) {
                         $content = json_decode($dataContent->cfm_content);
@@ -930,7 +931,7 @@ trait FormsTraits
 
     public function getConnectedMRS($id)
     {
-        return MRSReportMstr::where(DB::raw('CAST(mrm_query AS NVARCHAR(MAX))'), (string) $id)->first() ?: [];
+        return MRSReportMstr::where(DB::raw(SqlDialect::castText('mrm_query', 'sqlsrv_mrs')), (string) $id)->first() ?: [];
     }
 
     public function getSetupFormsForForm($id)

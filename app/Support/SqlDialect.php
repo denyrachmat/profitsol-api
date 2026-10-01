@@ -133,7 +133,25 @@ class SqlDialect
             return "CAST({$expr} AS NVARCHAR(MAX))";
         }
 
+        if (static::isMySql($connection)) {
+            return "CAST({$expr} AS CHAR)";
+        }
+
         return "CAST({$expr} AS TEXT)";
+    }
+
+    /**
+     * Doctrine DBAL driver name matching a Laravel connection's driver, used
+     * when dynamic (tenant) connections are created without Laravel config.
+     */
+    public static function doctrineDriver(?string $connection = null): string
+    {
+        return match (static::driver($connection)) {
+            self::MYSQL, self::MARIADB => 'pdo_mysql',
+            self::POSTGRES => 'pdo_pgsql',
+            self::SQLITE => 'pdo_sqlite',
+            default => 'sqlsrv',
+        };
     }
 
     /** Quote a single identifier for the engine. */

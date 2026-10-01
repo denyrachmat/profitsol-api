@@ -17,6 +17,7 @@ use App\Exports\STXI\TOS\ExportListPerTraining;
 use App\Exports\STXI\TOS\ExportQuestionAnalytics;
 
 use App\Models\CMS\FormMasterTitle;
+use App\Support\SqlDialect;
 
 class TrainingListController extends BaseController
 {
@@ -63,7 +64,7 @@ class TrainingListController extends BaseController
         
         $hasil = User::select(
             'email',
-            DB::raw("CONCAT(pud_first_name, ' ',ISNULL(pud_last_name, '')) as fullname"),
+            DB::raw("CONCAT(pud_first_name, ' '," . SqlDialect::coalesce('pud_last_name', "''", 'sqlsrv') . ") as fullname"),
             DB::raw("(
                 SELECT MIN(created_at) FROM STX_CMS.dbo.cms_form_ans_user_det cfaud
                 WHERE cfaud.p_u_username = username

@@ -4,6 +4,7 @@ namespace App\Traits\PORTAL;
 
 use Illuminate\Support\Facades\DB;
 use App\Models\PORTAL\PortalGencode;
+use App\Support\SqlDialect;
 use Illuminate\Http\Request;
 use App\Notifications\PORTAL\PortalEmailNotification;
 use Illuminate\Support\Facades\Notification;
@@ -31,9 +32,9 @@ trait GencodeTraits
             if (!empty($filter)) {
                 foreach ($filter as $key => $value) {
                     if (is_array($value)) {
-                        $gencode->whereIn(DB::raw("CAST($key AS varchar(max))"), $value);
+                        $gencode->whereIn(DB::raw(SqlDialect::castText($key, 'sqlsrv')), $value);
                     } else {
-                        $gencode->whereRaw("CAST($key AS varchar(max)) = ?", [$value]);
+                        $gencode->whereRaw(SqlDialect::castText($key, 'sqlsrv') . ' = ?', [$value]);
                     }
                 }
             }
@@ -274,7 +275,7 @@ trait GencodeTraits
 
         if (!empty($filter)) {
             foreach ($filter as $key => $value) {
-                $gencode->whereRaw("CAST($key AS nvarchar(max)) = ?", [$value]);
+                $gencode->whereRaw(SqlDialect::castText($key, 'sqlsrv') . ' = ?', [$value]);
             }
         }
 
@@ -519,7 +520,7 @@ trait GencodeTraits
 
         if (!empty($filter)) {
             foreach ($filter as $key => $value) {
-                $gencode->whereRaw("CAST($key AS nvarchar(max)) = ?", [$value]);
+                $gencode->whereRaw(SqlDialect::castText($key, 'sqlsrv') . ' = ?', [$value]);
             }
         }
 

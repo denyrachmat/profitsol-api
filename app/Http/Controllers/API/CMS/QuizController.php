@@ -17,6 +17,7 @@ use Barryvdh\Snappy\Facades\SnappyPdf as PDF;
 
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use App\Support\SqlDialect;
 
 use Maatwebsite\Excel\Facades\Excel;
 use App\Imports\TOS\ImportQuizTemplate;
@@ -370,7 +371,7 @@ class QuizController extends Controller
                             'p_u_username' => 'deny-rachmat@sumitronics.co.jp',
                             'cfm_id' => $valueHasil['cfmt_id'],
                             'cfmd_id' => $master->id,
-                            'cfm_val' => FormMultiDet::where(DB::raw('CAST(cfmd_label AS VARCHAR(MAX))'), $getAnswersFilter[0]->ans_val)->first()->cfmd_value,
+                            'cfm_val' => FormMultiDet::where(DB::raw(SqlDialect::castText('cfmd_label', 'sqlsrv_cms')), $getAnswersFilter[0]->ans_val)->first()->cfmd_value,
                             'cfm_exp' => !empty($getAnswersFilter[0]->ans_remark) ? $getAnswersFilter[0]->ans_remark : ''
                         ]);
                     } else {
@@ -384,7 +385,7 @@ class QuizController extends Controller
                             'p_u_username' => 'deny-rachmat@sumitronics.co.jp',
                             'cfm_id' => $valueHasil['cfmt_id'],
                             'cfmd_id' => $master->id,
-                            'cfm_val' => json_encode(FormMultiDet::whereIn(DB::raw('CAST(cfmd_label AS VARCHAR(MAX))'), $hasilValAns)->get()->pluck('cfmd_value')),
+                            'cfm_val' => json_encode(FormMultiDet::whereIn(DB::raw(SqlDialect::castText('cfmd_label', 'sqlsrv_cms')), $hasilValAns)->get()->pluck('cfmd_value')),
                             'cfm_exp' => !empty($getAnswersFilter[0]->ans_remark) ? $getAnswersFilter[0]->ans_remark : ''
                         ]);
                     }
@@ -451,7 +452,7 @@ class QuizController extends Controller
 
             $userAns = [];
             foreach ($dataJawaban as $key => $valueJawaban) {
-                $cekIDJawaban = FormMultiDet::whereIn(DB::raw('CAST(cfmd_label AS VARCHAR(MAX))'), json_decode($valueJawaban->form_hist_value))
+                $cekIDJawaban = FormMultiDet::whereIn(DB::raw(SqlDialect::castText('cfmd_label', 'sqlsrv_cms')), json_decode($valueJawaban->form_hist_value))
                     ->orderBy('cfm_id', 'asc');
 
                 $getIDJawaban = (clone $cekIDJawaban)->get()->pluck('cfmd_value');

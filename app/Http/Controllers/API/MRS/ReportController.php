@@ -468,8 +468,8 @@ class ReportController extends BaseController
         }
 
         $periodRow = PortalGencode::where('pgm_code', 'MRS_FORM_PERIOD')
-            ->whereRaw("CAST(pgm_value AS varchar(max)) = ?", [(string) $report->id])
-            ->whereRaw("CAST(pgm_value2 AS varchar(max)) = ?", [(string) $username])
+            ->whereRaw(SqlDialect::castText('pgm_value', 'sqlsrv') . ' = ?', [(string) $report->id])
+            ->whereRaw(SqlDialect::castText('pgm_value2', 'sqlsrv') . ' = ?', [(string) $username])
             ->first();
 
         if (!empty($periodRow) && !empty($periodRow->pgm_value3)) {

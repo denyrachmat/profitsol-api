@@ -100,6 +100,77 @@
         </div>
     @endforeach
 
+    <div class="db-card">
+        <h3 class="h6">Frontend runtime settings (optional)</h3>
+        <p class="text-muted small mb-3">Defaults served to the portal frontend via <code>/api/portal/frontend-config</code>. URL fields left empty are disabled on the frontend. Per-domain overrides can be set later from the Domain setup UI.</p>
+        <div class="row g-3">
+            <div class="col-md-4">
+                <label class="form-label">App name</label>
+                <input type="text" name="frontend_config[APP_NAME]" class="form-control"
+                       value="{{ old('frontend_config.APP_NAME', $env['FE_APP_NAME'] ?? '') }}">
+                <div class="form-text"><code class="env-key">FE_APP_NAME</code></div>
+            </div>
+            <div class="col-md-4">
+                <label class="form-label">App logo URL</label>
+                <input type="url" name="frontend_config[APP_LOGO]" class="form-control"
+                       value="{{ old('frontend_config.APP_LOGO', $env['FE_APP_LOGO'] ?? '') }}">
+                <div class="form-text"><code class="env-key">FE_APP_LOGO</code></div>
+            </div>
+            <div class="col-md-4">
+                <label class="form-label">Base color</label>
+                <input type="text" name="frontend_config[BASE_COLOR]" class="form-control"
+                       placeholder="#027be3"
+                       value="{{ old('frontend_config.BASE_COLOR', $env['FE_BASE_COLOR'] ?? '') }}">
+                <div class="form-text"><code class="env-key">FE_BASE_COLOR</code></div>
+            </div>
+            <div class="col-md-4">
+                <label class="form-label">Microsoft client ID</label>
+                <input type="text" name="frontend_config[MS_CLIENTID]" class="form-control"
+                       value="{{ old('frontend_config.MS_CLIENTID', $env['FE_MS_CLIENTID'] ?? '') }}">
+                <div class="form-text"><code class="env-key">FE_MS_CLIENTID</code></div>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label">Microsoft authority URL</label>
+                <input type="url" name="frontend_config[MS_AUTHORITY]" class="form-control"
+                       placeholder="https://login.microsoftonline.com/{tenant_id}"
+                       value="{{ old('frontend_config.MS_AUTHORITY', $env['FE_MS_AUTHORITY'] ?? '') }}">
+                <div class="form-text"><code class="env-key">FE_MS_AUTHORITY</code></div>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label">Graph API URL</label>
+                <input type="url" name="frontend_config[GRAPH_API]" class="form-control"
+                       placeholder="https://graph.microsoft.com/v1.0/"
+                       value="{{ old('frontend_config.GRAPH_API', $env['FE_GRAPH_API'] ?? '') }}">
+                <div class="form-text"><code class="env-key">FE_GRAPH_API</code></div>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label">SharePoint default site URL</label>
+                <input type="url" name="frontend_config[SHAREPOINT_URL]" class="form-control"
+                       placeholder="https://graph.microsoft.com/v1.0/sites/root?select=id,drive"
+                       value="{{ old('frontend_config.SHAREPOINT_URL', $env['FE_SHAREPOINT_URL'] ?? '') }}">
+                <div class="form-text"><code class="env-key">FE_SHAREPOINT_URL</code></div>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label">Socket server URL</label>
+                <input type="url" name="frontend_config[SOCKET_URL]" class="form-control"
+                       value="{{ old('frontend_config.SOCKET_URL', $env['FE_SOCKET_URL'] ?? '') }}">
+                <div class="form-text"><code class="env-key">FE_SOCKET_URL</code></div>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label">Intranet URL</label>
+                <input type="url" name="frontend_config[INTRANET_URL]" class="form-control"
+                       value="{{ old('frontend_config.INTRANET_URL', $env['FE_INTRANET_URL'] ?? '') }}">
+                <div class="form-text"><code class="env-key">FE_INTRANET_URL</code></div>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label">WebPush (VAPID) public key</label>
+                <input type="text" name="frontend_config[VAPID_KEY]" class="form-control"
+                       value="{{ old('frontend_config.VAPID_KEY', $env['FE_VAPID_KEY'] ?? '') }}">
+                <div class="form-text"><code class="env-key">FE_VAPID_KEY</code></div>
+            </div>
+        </div>
+    </div>
+
     <div class="d-flex justify-content-between mt-3">
         <a href="{{ route('install.index') }}" class="btn btn-outline-secondary">← Back</a>
         <button type="submit" class="btn btn-primary">Save .env &amp; continue →</button>

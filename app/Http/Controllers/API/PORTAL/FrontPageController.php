@@ -16,6 +16,7 @@ use App\Jobs\PORTAl\notifSentQueue;
 use App\Models\User;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Str;
+use App\Support\SqlDialect;
 
 class FrontPageController extends BaseController
 {
@@ -392,7 +393,7 @@ class FrontPageController extends BaseController
 
         if (empty($normalized)) {
             PortalGencode::where('pgm_code', 'FP_NAV_ROLES')
-                ->whereRaw('CAST(pgm_value AS varchar(max)) = ?', [(string) $navId])
+                ->whereRaw(SqlDialect::castText('pgm_value', 'sqlsrv') . ' = ?', [(string) $navId])
                 ->delete();
             return;
         }
@@ -485,7 +486,7 @@ class FrontPageController extends BaseController
 
         PortalGencode::where('pgm_code', 'FP_NAV_ROLES')
             ->where(function ($query) use ($id, $childIds) {
-                $query->whereRaw('CAST(pgm_value AS varchar(max)) = ?', [(string) $id]);
+                $query->whereRaw(SqlDialect::castText('pgm_value', 'sqlsrv') . ' = ?', [(string) $id]);
                 if (!empty($childIds)) {
                     $query->orWhereIn('pgm_value', $childIds);
                 }
@@ -722,7 +723,7 @@ class FrontPageController extends BaseController
     {
         $gencode = PortalGencode::where('pgm_code', 'FP_HASHTAGS_LIST')
             ->where('pgm_value', $id)
-            ->where(DB::raw('CAST(pgm_value2 AS VARCHAR)'), $tag)
+            ->where(DB::raw(SqlDialect::castText('pgm_value2', 'sqlsrv')), $tag)
             ->first();
 
         if (!$gencode) {
@@ -738,7 +739,7 @@ class FrontPageController extends BaseController
     {
         $gencode = PortalGencode::where('pgm_code', 'FP_TAGS_LIST')
             ->where('pgm_value', $id)
-            ->where(DB::raw('CAST(pgm_value2 AS VARCHAR)'), $tag)
+            ->where(DB::raw(SqlDialect::castText('pgm_value2', 'sqlsrv')), $tag)
             ->first();
 
         if (!$gencode) {
