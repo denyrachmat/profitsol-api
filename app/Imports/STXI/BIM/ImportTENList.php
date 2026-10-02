@@ -93,6 +93,10 @@ class ImportTENList implements ToModel, WithEvents, WithStartRow, WithMultipleSh
 
             // CircularTenListModelDet
         } else {
+            if (!($this->storedData instanceof CircularTenList)) {
+                return null;
+            }
+
             if ($this->storedData->CTT_IEITENNO == $row[2] || (empty($row[2]) && !empty($row[10]))) {
                 CircularTenListModelDet::updateOrCreate([
                     'CTT_ID' => $this->storedData->id,
