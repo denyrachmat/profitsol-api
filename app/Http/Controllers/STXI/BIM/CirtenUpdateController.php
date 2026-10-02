@@ -288,9 +288,9 @@ class CirtenUpdateController extends BaseController
 
         Excel::import($importer1, 'TECHNICAL NOTICE LIST - PRINTER IEI.xlsx', 'la_bim_ten_list');
 
-        $importer2 = new ImportTENList($year, 0);
+        // $importer2 = new ImportTENList($year, 0);
 
-        Excel::import($importer2, 'TECHNICAL NOTICE LIST - PROJECTOR.xlsx', 'la_bim_ten_list');
+        // Excel::import($importer2, 'TECHNICAL NOTICE LIST - PROJECTOR.xlsx', 'la_bim_ten_list');
 
         return 'Sync !!';
     }
