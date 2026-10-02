@@ -135,7 +135,7 @@ class CirtenUpdateController extends BaseController
 
                 $hasil[] = [
                     'status' => true,
-                    'files' => $importer
+                    'files' => $importer->data['send_data'] ?? []
                 ];
             } else {
                 Redis::publish('portalv2', json_encode([

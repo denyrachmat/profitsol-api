@@ -167,6 +167,15 @@ class ImportCircularTen implements ToModel
 
         // For Exec Content
         $filenya = Storage::disk('la_bim')->get($this->htmlEpson);
+
+        if ($filenya !== false && !mb_check_encoding($filenya, 'UTF-8')) {
+            $detected = mb_detect_encoding($filenya, ['UTF-8', 'SJIS', 'CP932', 'EUC-JP', 'ISO-8859-1', 'Windows-1252'], true);
+            $converted = @mb_convert_encoding($filenya, 'UTF-8', $detected ?: 'SJIS');
+            if ($converted !== false && mb_check_encoding($converted, 'UTF-8')) {
+                $filenya = $converted;
+            }
+        }
+
         $crawler = new Crawler($filenya);
 
         $listItem = $crawler->filterXPath('//*[@style="word-wrap: break-word;"]')->extract(['_text']);
