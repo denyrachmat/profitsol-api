@@ -73,7 +73,7 @@ class ImportTENList implements ToModel, WithEvents, WithStartRow, WithMultipleSh
         //  }
 
         if (
-            !empty($row[1]) && !empty($row[3]) && !empty($row[2])
+            !empty($row[1]) && !empty($row[3]) && !empty($row[4])
             // && (
             //     (substr($row[3],0,3) === 'TEN' && substr($row[2],0,3) === 'TEN') ||
             //     (substr($row[3],0,3) === 'N06' && substr($row[2],0,3) === 'N06') ||
@@ -82,28 +82,28 @@ class ImportTENList implements ToModel, WithEvents, WithStartRow, WithMultipleSh
         ) {
             logger([$row[2],$row[3]]);
             $insert = CircularTenList::updateOrCreate([
-                'CTT_SECTENNO' => $row[3],
-                'CTT_IEITENNO' => $row[2],
+                'CTT_SECTENNO' => $row[5],
+                'CTT_IEITENNO' => $row[4],
             ],[
                 'CTT_SUBJECT' => $row[7],
-                'CTT_SECTENNO' => $row[3],
-                'CTT_IEITENNO' => $row[2],
-                'CTT_EMLDT' => $this->excelDateOrNull($row[1] ?? null),
-                'CTT_EXCUPDT' => $this->excelDateOrNull($row[11] ?? null),
-                'CTT_ITMUPDT' => $this->excelDateOrNull($row[12] ?? null),
-                'CTT_BOMUPDT' => $this->excelDateOrNull($row[13] ?? null),
+                'CTT_SECTENNO' => $row[5],
+                'CTT_IEITENNO' => $row[4],
+                'CTT_EMLDT' => $this->excelDateOrNull($row[3] ?? null),
+                'CTT_EXCUPDT' => $this->excelDateOrNull($row[14] ?? null),
+                'CTT_ITMUPDT' => $this->excelDateOrNull($row[15] ?? null),
+                'CTT_BOMUPDT' => $this->excelDateOrNull($row[16] ?? null),
             ]);
 
             $this->storedData = $insert;
 
-            if ($this->storedData->CTT_IEITENNO == $row[2] || (empty($row[2]) && !empty($row[10]))) {
+            if ($this->storedData->CTT_IEITENNO == $row[4] || (empty($row[4]) && !empty($row[13]))) {
                 CircularTenListModelDet::updateOrCreate([
                     'CTT_ID' => $this->storedData->id,
-                    'CTID_ITEMCDNEW' => (string)$row[10],
+                    'CTID_ITEMCDNEW' => (string)$row[13],
                 ], [
                     'CTT_ID' => $this->storedData->id,
-                    'CTID_ITEMCDOLD' => (string)$row[9],
-                    'CTID_ITEMCDNEW' => (string)$row[10],
+                    'CTID_ITEMCDOLD' => (string)$row[12],
+                    'CTID_ITEMCDNEW' => (string)$row[13],
                 ]);
             }
 
@@ -113,14 +113,14 @@ class ImportTENList implements ToModel, WithEvents, WithStartRow, WithMultipleSh
                 return null;
             }
 
-            if ($this->storedData->CTT_IEITENNO == $row[2] || (empty($row[2]) && !empty($row[10]))) {
+            if ($this->storedData->CTT_IEITENNO == $row[4] || (empty($row[4]) && !empty($row[13]))) {
                 CircularTenListModelDet::updateOrCreate([
                     'CTT_ID' => $this->storedData->id,
-                    'CTID_ITEMCDNEW' => (string)$row[10],
+                    'CTID_ITEMCDNEW' => (string)$row[13],
                 ], [
                     'CTT_ID' => $this->storedData->id,
-                    'CTID_ITEMCDOLD' => (string)$row[9],
-                    'CTID_ITEMCDNEW' => (string)$row[10],
+                    'CTID_ITEMCDOLD' => (string)$row[12],
+                    'CTID_ITEMCDNEW' => (string)$row[13],
                 ]);
             } else {
                 return $this->storedData;
