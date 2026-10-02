@@ -14,6 +14,7 @@ use App\Models\CMS\FormAnswerUserDet;
 use App\Models\CMS\FormShareDet;
 use App\Traits\TOS\TrainingTraits;
 use App\Traits\CMS\FormsTraits;
+use App\Support\SqlDialect;
 
 class NotifController extends BaseController
 {
@@ -30,7 +31,7 @@ class NotifController extends BaseController
                 CASE WHEN pnm_end_date IS NULL OR pnm_end_date = '1900-01-01 00:00:00'
                     THEN 1
                     -- ELSE CASE WHEN GETDATE() <= pnm_end_date
-                    ELSE CASE WHEN GETDATE() >= pnm_start_date AND GETDATE() <= pnm_end_date
+                    ELSE CASE WHEN " . SqlDialect::now('sqlsrv') . " >= pnm_start_date AND " . SqlDialect::now('sqlsrv') . " <= pnm_end_date
                         THEN 1
                         ELSE 0
                     END

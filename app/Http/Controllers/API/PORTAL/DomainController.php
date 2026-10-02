@@ -29,6 +29,7 @@ class DomainController extends BaseController
         $data = PortalDomain::get()->toArray();
         $hasil = [];
         foreach ($data as $key => $value) {
+            unset($value['pd_fe_config'], $value['pd_dbtype'], $value['pd_host'], $value['pd_port'], $value['pd_username'], $value['pd_password']);
             $checkCMSData = $this->getDataGencode('CMS_INSTALLED', [
                 'pgm_value' => $value['id'],
             ], [
@@ -85,7 +86,9 @@ class DomainController extends BaseController
      */
     public function store(Request $request)
     {
-        $insert = PortalDomain::create(array_merge(['p_u_username' => $request->header('username')], $request->all()));
+        $payload = $request->all();
+        unset($payload['pd_fe_config']);
+        $insert = PortalDomain::create(array_merge(['p_u_username' => $request->header('username')], $payload));
         if($request->has('pd_is_cms')) {
             if ($request->pd_is_cms == 1) {
                 $this->activateCMS($request, $insert->id);

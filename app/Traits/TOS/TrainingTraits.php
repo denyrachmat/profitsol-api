@@ -11,6 +11,7 @@ use App\Models\CMS\FormSetupDet;
 use App\Models\PORTAL\PortalNotif;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
+use App\Support\SqlDialect;
 
 trait TrainingTraits
 {
@@ -68,7 +69,7 @@ trait TrainingTraits
                     cfaud.p_u_username,
                     MAX(cfaud.deleted_at) as deleted_at,
                     MAX(cfaud.created_at) as created_at,
-                    SUM(CASE WHEN cast(cfad.cfm_val as varchar(max)) = cast(cfaud.cfm_val as varchar(max)) and cfaud.deleted_at is null
+                    SUM(CASE WHEN ' . SqlDialect::castText('cfad.cfm_val', 'sqlsrv_cms') . ' = ' . SqlDialect::castText('cfaud.cfm_val', 'sqlsrv_cms') . ' and cfaud.deleted_at is null
                         then 1
                         else 0
                     end) as cfm_val,

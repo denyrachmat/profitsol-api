@@ -2,6 +2,7 @@
 
 namespace App\Traits\MRS;
 use App\Models\MRS\MRSDBConnMstr;
+use App\Support\SqlDialect;
 use Illuminate\Support\Facades\Config;
 use Doctrine\DBAL\DriverManager;
 use Illuminate\Support\Facades\DB;
@@ -10,6 +11,9 @@ trait ConnectionDBTraits
 {
     public function masterConn($id, $dbname, $manualConn = []) {
 
+        $driver = SqlDialect::doctrineDriver('sqlsrv_conn_dyn');
+        $port = config('database.connections.sqlsrv_conn_dyn.port');
+
         if (!empty($id)) {
             $getConnTable = MRSDBConnMstr::where('id', $id)->first();
             $connectionParams = [
@@ -17,7 +21,8 @@ trait ConnectionDBTraits
                 'user' => (string)$getConnTable->mdm_username,
                 'password' => (string)$getConnTable->mdm_password,
                 'host' => (string)$getConnTable->mdm_host,
-                'driver' => 'sqlsrv',
+                'driver' => $driver,
+                'port' => $port,
             ];
         } else {
             $connectionParams = [
@@ -25,7 +30,8 @@ trait ConnectionDBTraits
                 'user' => (string)$manualConn['username'],
                 'password' => (string)$manualConn['password'],
                 'host' => (string)$manualConn['host'],
-                'driver' => 'sqlsrv',
+                'driver' => $driver,
+                'port' => $port,
             ];
         }
 
@@ -40,8 +46,9 @@ trait ConnectionDBTraits
 
             DB::purge('sqlsrv_conn_dyn');
             Config::set("database.connections.sqlsrv_conn_dyn", [
-                'driver' => 'sqlsrv',
+                'driver' => config('database.connections.sqlsrv_conn_dyn.driver', 'sqlsrv'),
                 "host" => $getConnTable->mdm_host,
+                "port" => config('database.connections.sqlsrv_conn_dyn.port'),
                 "database" => $dbname,
                 "username" => $getConnTable->mdm_username,
                 "password" => $getConnTable->mdm_password
