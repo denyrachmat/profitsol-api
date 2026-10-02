@@ -73,7 +73,7 @@ class ImportTENList implements ToModel, WithEvents, WithStartRow, WithMultipleSh
         //  }
 
         if (
-            !empty($row[1]) && !empty($row[3]) && !empty($row[4])
+            !empty($row[3]) && !empty($row[4]) && !empty($row[5])
             // && (
             //     (substr($row[3],0,3) === 'TEN' && substr($row[2],0,3) === 'TEN') ||
             //     (substr($row[3],0,3) === 'N06' && substr($row[2],0,3) === 'N06') ||
