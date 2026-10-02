@@ -45,6 +45,22 @@ class ImportTENList implements ToModel, WithEvents, WithStartRow, WithMultipleSh
         return 3;
     }
 
+    private function excelDateOrNull($value): ?string
+    {
+        if (!is_numeric($value)) {
+            return null;
+        }
+
+        try {
+            $date = \PhpOffice\PhpSpreadsheet\Shared\Date::excelToDateTimeObject($value);
+        } catch (\Throwable $exception) {
+            return null;
+        }
+
+        $year = (int) $date->format('Y');
+        return $year >= 1 && $year <= 9999 ? $date->format('Y-m-d') : null;
+    }
+
     /**
     * @param Collection $collection
     */
@@ -72,10 +88,10 @@ class ImportTENList implements ToModel, WithEvents, WithStartRow, WithMultipleSh
                 'CTT_SUBJECT' => $row[7],
                 'CTT_SECTENNO' => $row[3],
                 'CTT_IEITENNO' => $row[2],
-                'CTT_EMLDT' => isset($row[1]) && is_numeric($row[1]) ? \PhpOffice\PhpSpreadsheet\Shared\Date::excelToDateTimeObject($row[1])->format('Y-m-d') : null,
-                'CTT_EXCUPDT' => isset($row[11]) && is_numeric($row[11]) ? \PhpOffice\PhpSpreadsheet\Shared\Date::excelToDateTimeObject($row[11])->format('Y-m-d') : null,
-                'CTT_ITMUPDT' => isset($row[12]) && is_numeric($row[12]) ? \PhpOffice\PhpSpreadsheet\Shared\Date::excelToDateTimeObject($row[12])->format('Y-m-d') : null,
-                'CTT_BOMUPDT' => isset($row[13]) && is_numeric($row[13]) ? \PhpOffice\PhpSpreadsheet\Shared\Date::excelToDateTimeObject($row[13])->format('Y-m-d') : null,
+                'CTT_EMLDT' => $this->excelDateOrNull($row[1] ?? null),
+                'CTT_EXCUPDT' => $this->excelDateOrNull($row[11] ?? null),
+                'CTT_ITMUPDT' => $this->excelDateOrNull($row[12] ?? null),
+                'CTT_BOMUPDT' => $this->excelDateOrNull($row[13] ?? null),
             ]);
 
             $this->storedData = $insert;
