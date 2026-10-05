@@ -117,9 +117,10 @@ class CirtenUpdateController extends BaseController
                         'cek' => $importer
                     ]));
 
-                } else {
-                    Redis::publish('portalv2', json_encode([
-                        'app' => 'cirten',
+            } else {
+                logger()->warning("resubmitCirten send_data EMPTY, no job dispatched | ten={$id} | data=" . json_encode($importer->data));
+                Redis::publish('portalv2', json_encode([
+                    'app' => 'cirten',
                         'message' => 'TEN ' . $value['tenNum'] . ' : Excel data of ten not found, please check it !',
                         'type' => 'red',
                         'status' => 'failed',
@@ -194,6 +195,7 @@ class CirtenUpdateController extends BaseController
             // return $this->handleError('Re-sync TEN ' . $id . ' Failed', $importer);
             // return $importer->data;
             if (!empty($importer->data) && isset($importer->data) && isset($importer->data['send_data']) && !empty($importer->data['send_data'])) {
+                logger()->info("resubmitCirten dispatching SyncCirTentoOldDMS | ten={$id} | send_data=" . json_encode($importer->data['send_data']));
                 SyncCirTentoOldDMS::dispatch($importer->data['send_data'])->onQueue('SyncCirTentoOldDMS');
 
                 Redis::publish('portalv2', json_encode([
