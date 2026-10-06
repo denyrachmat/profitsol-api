@@ -50,36 +50,58 @@ class DocumentController extends BaseController
         if (!$validated) {
             return $this->handleError('Validation failed');
         }
-        
+
+        // Files must be persisted under the SAME owner identity folders use,
+        // otherwise the list query (which resolves the alias user) never finds
+        // them: upload reports success but the file never shows up.
+        $author = $this->getAliasFolderbyAuthor($req->header('username'), 'user');
+
+        // Root must be stored as NULL, not "0"/0 (folder creation does the same).
+        $dfmId = $req->dfm_id;
+        if ($dfmId === '' || $dfmId === '0' || $dfmId === 0 || $dfmId === 'null' || $dfmId === null) {
+            $dfmId = null;
+        }
+
+        $dataFolder = !empty($dfmId)
+            ? DMSFolderMstr::where('id', $dfmId)->with('parentFolders')->first()
+            : null;
+        $folderPath = !empty($dataFolder) ? $this->pathCreator($dataFolder->toArray()) : '';
+
         // logger($req->all());
         $result = [];
         if (is_array($req->fileName)) {
             foreach ($req->fileName as $key => $value) {
-                $dataFolder = DMSFolderMstr::where('id', $req->dfm_id)->with('parentFolders')->first();
-                // return $req->files[$key];
-                $fileNameFormat = 'DMS_' . Str::random(50) . '.' . explode(".", $value)[1];
-                $file = base64_decode(explode(",", $req->file_all[$key])[1]);
+                // Skip entries where the base64 payload is missing.
+                if (!isset($req->file_all[$key]) || empty($req->file_all[$key])) {
+                    logger('store skip: missing file_all payload', ['fileName' => $value, 'key' => $key]);
+                    continue;
+                }
+
+                $file = base64_decode(explode(",", $req->file_all[$key])[1] ?? '');
+                if ($file === false || $file === '') {
+                    logger('store skip: base64 decode failed', ['fileName' => $value, 'key' => $key]);
+                    continue;
+                }
+
                 $storeRealFile = $this->uploadFiles(
-                    $req->header('username'),
-                    !empty($dataFolder) ? $this->pathCreator($dataFolder->toArray()) : '',
+                    $author,
+                    $folderPath,
                     $value,
                     $file,
                     $req->dfm_root_mstr
                 );
 
-                // return $storeRealFile;
-                logger('store 1', ['result' => $storeRealFile]);
+                logger('store 1', ['result' => $storeRealFile, 'author' => $author, 'path' => $folderPath]);
 
                 if ($storeRealFile) {
-                    logger($this->getAliasFolderbyAuthor($req->header('username'), 'source'));
                     $stored = DMSDocMstr::create([
-                        'p_u_username' => $req->header('username'),
-                        'dfm_id' => $req->dfm_id,
+                        'p_u_username' => $author,
+                        'dfm_id' => $dfmId,
                         'ddm_doc_name' => $value,
                         'ddm_doc_real_name' => $value,
                         'ddm_doc_size' => $this->getSizeFiles(
-                            $req->header('username'),
-                            !empty($dataFolder) ? $this->pathCreator($dataFolder->toArray()) : '',
+                            $author,
+                            $folderPath,
                             $value,
                             $req->dfm_root_mstr
                         ),
@@ -91,50 +113,52 @@ class DocumentController extends BaseController
                 }
             }
         } else {
-            $dataFolder = DMSFolderMstr::where('id', $req->dfm_id)->with('parentFolders')->first();
-            $files = base64_encode(file_get_contents($req->file));
-            // return $req->files[$key];
-            $fileNameFormat = 'DMS_' . Str::random(50) . '.' . explode(".", $req->filename)[1];
-            // $file = base64_decode(explode(",", $req->file)[1]);
+            if (!$req->hasFile('file')) {
+                return $this->handleError('No file provided for upload.');
+            }
+
+            $fileNameFormat = 'DMS_' . Str::random(50) . '.' . pathinfo($req->filename ?? $req->file->getClientOriginalName(), PATHINFO_EXTENSION);
             $storeRealFile = $this->uploadFiles(
-                $req->header('username'),
-                !empty($dataFolder) ? $this->pathCreator($dataFolder->toArray()) : '',
+                $author,
+                $folderPath,
                 $this->getAliasFolderbyAuthor($req->header('username'), 'source') == 1
-                ? $req->filename
+                ? $req->file->getClientOriginalName()
                 : $fileNameFormat,
                 file_get_contents($req->file),
                 $req->dfm_root_mstr
             );
 
             // return $storeRealFile;
-            logger('store 2', ['result' => $storeRealFile]);
+            logger('store 2', ['result' => $storeRealFile, 'author' => $author, 'path' => $folderPath]);
             if ($storeRealFile) {
                 $stored = DMSDocMstr::updateOrCreate([
-                    'dfm_id' => $req->dfm_id,
-                    'ddm_doc_real_name' => $req->filename,
+                    'p_u_username' => $author,
+                    'dfm_id' => $dfmId,
+                    'ddm_doc_real_name' => $req->file->getClientOriginalName(),
                     'dfm_root_mstr' => $req->dfm_root_mstr
                 ], [
-                    'p_u_username' => $req->header('username'),
-                    'dfm_id' => $req->dfm_id,
+                    'p_u_username' => $author,
+                    'dfm_id' => $dfmId,
                     'ddm_doc_name' => $fileNameFormat,
-                    'ddm_doc_real_name' => $req->filename,
+                    'ddm_doc_real_name' => $req->file->getClientOriginalName(),
                     'ddm_doc_size' => $this->getSizeFiles(
-                        $req->header('username'),
-                        !empty($dataFolder) ? $this->pathCreator($dataFolder->toArray()) : '',
-                        $req->filename,
+                        $author,
+                        $folderPath,
+                        $fileNameFormat,
                         $req->dfm_root_mstr
                     ),
                     'ddm_doc_flag' => $req->ddm_doc_flag,
                     'dfm_root_mstr' => $req->dfm_root_mstr
                 ])->toArray();
 
-                return $this->handleResponse(array_merge($stored, ['path' => $this->pathCreator($dataFolder->toArray())]), 'Store successfull !');
+                return $this->handleResponse(array_merge($stored, ['path' => $folderPath]), 'Store successfull !');
             }
 
+            return $this->handleError("Something's wrong with the upload !");
         }
 
         if (count($result) > 0) {
-            return $this->handleResponse($stored, 'Store successfull !');
+            return $this->handleResponse($result, 'Store successfull !');
         } else {
             return $this->handleError("Something's wrong with the upload !");
         }

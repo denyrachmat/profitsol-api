@@ -7,6 +7,7 @@ use App\Models\DMS\DMSDocRootMstr;
 use App\Models\DMS\DMSFolderRootMstr;
 use App\Models\DMS\DMSFolderMstr;
 use App\Models\DMS\DMSDocMstr;
+use App\Models\DMS\DMSShareDet;
 use App\Http\Controllers\API\PORTAL\BaseController;
 use App\Http\Requests\DMS\DocumentRootStoreRequest;
 use Storage;
@@ -149,5 +150,41 @@ class DocumenRootController extends BaseController
         $files = Storage::disk($root)->get(base64_decode($path));
 
         return $files;
+    }
+
+    public function unshareFileFolder(Request $request)
+    {
+        $request->validate([
+            'ids' => 'required|array',
+            'ids.*.type' => 'required|in:file,folder',
+            'ids.*.id' => 'required|integer',
+        ]);
+
+        $username = $request->header('username');
+        $deleted = 0;
+
+        foreach ($request->ids as $item) {
+            // Remove the share record relevant to the current user:
+            // - as the owner (p_u_username = me), so the item is no longer shared,
+            // - or as a specific recipient (ddfus_p_u_username = me), so it
+            //   disappears from that recipient's shared list only.
+            // A recipient must NOT delete an "all" share (that would affect everyone).
+            $query = DMSShareDet::where(function ($q) use ($username) {
+                $q->where('p_u_username', $username)
+                    ->orWhere('ddfus_p_u_username', $username);
+            });
+
+            if ($item['type'] === 'file') {
+                $query->where('ddm_id', $item['id']);
+            } else {
+                $query->where('dfm_id', $item['id']);
+            }
+
+            $deleted += $query->delete();
+        }
+
+        return $this->handleResponse([
+            'deleted_count' => $deleted
+        ], 'Share removed successfully');
     }
 }
