@@ -340,7 +340,7 @@ class FormController extends BaseController
                 ]);
 
                 if (!$isMainMenu) {
-                    PortalNotif::create([
+                    $notifPayload = [
                         'p_u_username' => $request->header('username'),
                         'pnm_to_users' => $valueShare,
                         'pnm_title' => $request->isQuiz == true ? 'Training / Quiz' : 'Important Notice',
@@ -352,8 +352,35 @@ class FormController extends BaseController
                             : 'TOS/Quiz/showLiveForms',
                         'pnm_hash_id_location' => $randomString,
                         'pnm_start_date' => $request->has('setupTraining') ? $request->setupTraining['startQuiz'] : date('Y-m-d'),
-                        'pnm_end_date' => $request->has('setupTraining') ? $request->setupTraining['endQuiz'] : NULL
-                    ]);
+                        'pnm_end_date' => $request->has('setupTraining') ? $request->setupTraining['endQuiz'] : NULL,
+                        'pnm_notif_loc' => 'portal',
+                    ];
+
+                    // Idempotent: exactly one portal notification per recipient +
+                    // shared form link. Re-saving a quiz must UPDATE the existing
+                    // notification, not create a new one (was PortalNotif::create
+                    // on every save -> duplicates on the Training List).
+                    $existingNotifs = PortalNotif::where('pnm_to_users', $valueShare)
+                        ->where('pnm_hash_id_location', $randomString)
+                        ->where(function ($q) {
+                            $q->where('pnm_notif_loc', 'portal')
+                                ->orWhereNull('pnm_notif_loc');
+                        })
+                        ->orderByDesc('id')
+                        ->get();
+
+                    if ($existingNotifs->isNotEmpty()) {
+                        $keep = $existingNotifs->first();
+                        $keep->update($notifPayload);
+
+                        // Remove duplicates left behind by previous saves.
+                        $duplicateIds = $existingNotifs->skip(1)->pluck('id')->all();
+                        if (!empty($duplicateIds)) {
+                            PortalNotif::whereIn('id', $duplicateIds)->delete();
+                        }
+                    } else {
+                        PortalNotif::create($notifPayload);
+                    }
                 }
             }
         }
