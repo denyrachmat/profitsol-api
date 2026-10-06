@@ -204,6 +204,7 @@ Route::group(['prefix' => 'dms'], function () {
         Route::get('resyncFolderToDBPoll/{token}', [DocumenRootController::class, 'folderFilesSyncPoll']);
         Route::get('resyncFolderToDBInfo/{token}', [DocumenRootController::class, 'folderFilesSyncInfo']);
         Route::post('shareFileFolder', [DocumenRootController::class, 'shareFileFolder']);
+        Route::post('unshareFileFolder', [DocumenRootController::class, 'unshareFileFolder']);
         Route::get('getSharedToken/{token}/{sharedId?}/{users?}', [DocumenRootController::class, 'getSharedToken']);
         Route::get('getSharedFilesFolder/{token}/{sharedId?}/{users?}/{idFiles?}', [DocumenRootController::class, 'getSharedFilesFolder']);
         Route::get('getfiles/{root}/{path?}', [DocumenRootController::class, 'getfiles']);
@@ -224,6 +225,7 @@ Route::group(['prefix' => 'dms'], function () {
 });
 
 Route::group(['prefix' => 'cms'], function () {
+    Route::get('forms/list/{type?}', [FormController::class, 'indexByType']);
     Route::resource('forms', FormController::class);
     Route::get('forms/{id}/{tags?}', [FormController::class, 'show']);
     Route::post('formsDetail', [FormController::class, 'showDetail']);
@@ -240,6 +242,7 @@ Route::group(['prefix' => 'cms'], function () {
     Route::get('viewByID/{id}', [FormController::class, 'viewByID']);
     Route::get('viewBySlug/{id}', [FormController::class, 'viewBySlug']);
     Route::get('formsByCategory/{category?}', [FormController::class, 'formsByCategory']);
+    Route::get('formsByType/{type?}', [FormController::class, 'formsByType']);
     Route::post('showHistory/{id}', [FormController::class, 'showHistory']);
     Route::post('updateApprovalStatus', [FormController::class, 'updateAMSMapping']);
     Route::post('sendApproval', [FormController::class, 'sendApproval']);
@@ -258,6 +261,7 @@ Route::group(['prefix' => 'cms'], function () {
     Route::post('uploadQuizTemplate', [QuizController::class, 'uploadQuizTemplate']);
 
     Route::post('uploadQuizTemplateAi', [QuizController::class, 'parseDocumentForAI']);
+    Route::post('chatQuizAi', [QuizController::class, 'chatQuizAi']);
 
     Route::get('downloadTemplateBulk/{id}', [FormController::class, 'downloadTemplateBulk']);
 

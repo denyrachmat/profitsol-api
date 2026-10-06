@@ -53,6 +53,54 @@ class FormController extends BaseController
     }
 
     /**
+     * Lightweight list of forms/quizzes by type. Returns only headers (id, title,
+     * status, tags, created_at) without the heavy forms/details data. Use this
+     * for list dialogs; fetch full details via viewByID when an item is selected.
+     */
+    public function indexByType($type = 'forms')
+    {
+        $flag = 0;
+        if ($type === 'quiz') {
+            $flag = 1;
+        } elseif ($type === 'page') {
+            $flag = 2;
+        } elseif ($type === 'post') {
+            $flag = 3;
+        }
+
+        $data = FormMasterTitle::where('cfmt_quiz_flag', $flag)
+            ->orderBy('created_at', 'desc')
+            ->get(['id', 'cfmt_title', 'cfmt_status', 'cfmt_year', 'created_at']);
+
+        $data = $this->attachFormTags($data);
+
+        $hasil = [];
+        foreach ($data as $item) {
+            $hasil[] = [
+                'label' => $item->cfmt_title,
+                'value' => [
+                    'id' => $item->id,
+                    'title' => $item->cfmt_title,
+                    'status' => $item->cfmt_status ?: 'draft',
+                    'year' => $item->cfmt_year,
+                    'created_at' => $item->created_at,
+                    'tags' => $item->tags ?? [],
+                ],
+                'status' => $item->cfmt_status ?: 'draft',
+                'year' => $item->cfmt_year,
+                'created_at' => $item->created_at,
+            ];
+        }
+
+        return response([
+            'status' => count($hasil) > 0,
+            'type' => $type,
+            'flag' => $flag,
+            'data' => $hasil,
+        ]);
+    }
+
+    /**
      * Show the form for creating a new resource.
      *
      * @return \Illuminate\Http\Response
@@ -2719,6 +2767,55 @@ PROMPT;
         return response([
             'status' => count($hasil) > 0,
             'data' => $hasil
+        ]);
+    }
+
+    /**
+     * Lightweight list of forms/quizzes by type. Returns only headers (id, title,
+     * status, tags, created_at) without the heavy forms/details data. Use this
+     * for list dialogs; fetch full details via viewByID when an item is selected.
+     */
+    public function formsByType(Request $request, $type = '')
+    {
+        $type = trim((string) $type);
+        $flag = 0;
+        if ($type === 'quiz') {
+            $flag = 1;
+        } elseif ($type === 'page') {
+            $flag = 2;
+        } elseif ($type === 'post') {
+            $flag = 3;
+        }
+
+        $data = FormMasterTitle::where('cfmt_quiz_flag', $flag)
+            ->orderBy('created_at', 'desc')
+            ->get(['id', 'cfmt_title', 'cfmt_status', 'cfmt_year', 'created_at']);
+
+        $data = $this->attachFormTags($data);
+
+        $hasil = [];
+        foreach ($data as $item) {
+            $hasil[] = [
+                'label' => $item->cfmt_title,
+                'value' => [
+                    'id' => $item->id,
+                    'title' => $item->cfmt_title,
+                    'status' => $item->cfmt_status ?: 'draft',
+                    'year' => $item->cfmt_year,
+                    'created_at' => $item->created_at,
+                    'tags' => $item->tags ?? [],
+                ],
+                'status' => $item->cfmt_status ?: 'draft',
+                'year' => $item->cfmt_year,
+                'created_at' => $item->created_at,
+            ];
+        }
+
+        return response([
+            'status' => count($hasil) > 0,
+            'type' => $type,
+            'flag' => $flag,
+            'data' => $hasil,
         ]);
     }
 

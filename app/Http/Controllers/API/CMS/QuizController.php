@@ -23,6 +23,12 @@ use Maatwebsite\Excel\Facades\Excel;
 use App\Imports\TOS\ImportQuizTemplate;
 use App\Services\DocumentParserService;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use App\Models\DMS\DMSDocRootMstr;
+use App\Models\DMS\DMSDocMstr;
+use App\Models\DMS\DMSShareDet;
+use App\Traits\DMS\FolderDocumentTraits;
 
 class QuizController extends Controller
 {
@@ -30,6 +36,7 @@ class QuizController extends Controller
     protected $docParser;
 
     use FormsTraits;
+    use FolderDocumentTraits;
 
     public function __construct(DocumentParserService $docParser)
     {
@@ -37,6 +44,82 @@ class QuizController extends Controller
         set_time_limit(1800); // 30 minutes, adjust as needed
         ini_set('max_execution_time', 1800);
         $this->docParser = $docParser;
+    }
+
+    /**
+     * Upload file to DMS and get shareable link
+     */
+    private function uploadToDmsAndGetLink($file, $username)
+    {
+        try {
+            // Get or create default DMS root
+            $dmsRoot = DMSDocRootMstr::first();
+            if (!$dmsRoot) {
+                // Create a default local root if none exists
+                $dmsRoot = DMSDocRootMstr::create([
+                    'ddrm_name' => 'default',
+                    'ddrm_driver' => 'local',
+                    'ddrm_root' => storage_path('app/public/dms'),
+                    'ddrm_desc' => 'Default DMS Storage',
+                ]);
+            }
+
+            $rootName = $dmsRoot->ddrm_name;
+            $disk = $this->installDisk($rootName);
+
+            // Generate unique filename
+            $originalName = $file->getClientOriginalName();
+            $extension = $file->getClientOriginalExtension();
+            $docName = 'DMS_' . Str::random(50) . '.' . $extension;
+
+            // Upload path (root level)
+            $uploadPath = $docName;
+
+            // Store file
+            $contents = file_get_contents($file->getRealPath());
+            $disk->put($uploadPath, $contents);
+
+            // Create database record
+            $docRecord = DMSDocMstr::create([
+                'p_u_username' => $username,
+                'dfm_id' => null, // Root level
+                'ddm_doc_name' => $docName,
+                'ddm_doc_real_name' => $originalName,
+                'ddm_doc_size' => $file->getSize(),
+                'ddm_doc_flag' => 0,
+                'dfm_root_mstr' => $rootName,
+            ]);
+
+            // Share to all users
+            $token = Str::random(30);
+            DMSShareDet::create([
+                'p_u_username' => $username,
+                'ddm_id' => $docRecord->id,
+                'dfm_id' => null,
+                'ddfus_p_u_username' => 'all',
+                'ddfus_read' => 1,
+                'ddfus_write' => 0,
+                'ddfus_token' => $token,
+            ]);
+
+            // Generate shareable link
+            $baseUrl = config('app.url');
+            $shareLink = $baseUrl . '/dms/show/' . $token . '/' . $docRecord->id;
+
+            return [
+                'success' => true,
+                'doc_id' => $docRecord->id,
+                'doc_name' => $originalName,
+                'share_token' => $token,
+                'share_link' => $shareLink,
+            ];
+        } catch (\Exception $e) {
+            \Log::error('DMS Upload Error: ' . $e->getMessage());
+            return [
+                'success' => false,
+                'error' => $e->getMessage(),
+            ];
+        }
     }
 
     /**
@@ -258,7 +341,36 @@ class QuizController extends Controller
      */
     public function destroy($id)
     {
-        //
+        try {
+            $quiz = FormMasterTitle::find($id);
+            
+            if (!$quiz) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Quiz not found'
+                ], 404);
+            }
+
+            // Delete related records
+            FormMaster::where('cfmt_id', $id)->delete();
+            FormSetupDet::where('cfmt_id', $id)->delete();
+            FormShareDet::where('cfmt_id', $id)->delete();
+            FormAnswerUserDet::where('cfm_id', $id)->delete();
+            
+            // Delete the quiz title
+            $quiz->delete();
+
+            return response()->json([
+                'status' => true,
+                'message' => 'Quiz deleted successfully'
+            ], 200);
+
+        } catch (\Exception $e) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Failed to delete quiz: ' . $e->getMessage()
+            ], 500);
+        }
     }
 
     public function migrationHRMS()
@@ -620,15 +732,19 @@ class QuizController extends Controller
     public function parseDocumentForAI(Request $request)
     {
         $request->validate([
-            'file' => 'required|mimes:pdf,docx|max:5120' // Max 5MB
+            'file' => 'required|mimes:pdf,docx|max:5120', // Max 5MB
+            'aiInstruction' => 'nullable|string|max:2000',
         ]);
 
         try {
             $file = $request->file('file');
             $text = $this->docParser->extractText($file->getPathname(), $file->getClientOriginalExtension());
 
+            // Instruksi tambahan opsional dari kotak teks pengguna.
+            $extraInstruction = trim((string) $request->input('aiInstruction', ''));
+
             // Panggil fungsi untuk menembak 9router
-            $aiResponse = $this->askAIToParse($text);
+            $aiResponse = $this->askAIToParse($text, $extraInstruction);
 
             return response()->json($aiResponse, 200);
 
@@ -640,15 +756,72 @@ class QuizController extends Controller
         }
     }
 
-    private function askAIToParse(string $documentText)
+    /**
+     * Chat interaktif (stateless per panggilan) untuk mengubah kuis yang sedang
+     * diedit. Frontend mengirim riwayat percakapan + snapshot kuis + (opsional)
+     * dokumen sumber. Backend mengembalikan balasan AI + patch kuis/setup/share.
+     */
+    public function chatQuizAi(Request $request)
     {
-        $apiKey = config('ninerouter.api_key');
-        $apiUrl = config('ninerouter.url');
+        $request->validate([
+            'file' => 'nullable|mimes:pdf,docx|max:10240',
+            'messages' => 'nullable|string',
+            'quiz' => 'nullable|string',
+            'instruction' => 'nullable|string|max:2000',
+            'uploadType' => 'nullable|string|in:questions,material',
+        ]);
 
-        if (empty($apiKey) || empty($apiUrl)) {
-            throw new \Exception("Konfigurasi NINEROUTER_API_KEY atau NINEROUTER_URL belum diset.");
+        try {
+            $messages = json_decode($request->input('messages', '[]'), true);
+            $messages = is_array($messages) ? $messages : [];
+
+            $quiz = json_decode($request->input('quiz', '{}'), true);
+            $quiz = is_array($quiz) ? $quiz : [];
+
+            $instruction = trim((string) $request->input('instruction', ''));
+            $uploadType = $request->input('uploadType', 'questions');
+
+            // Dokumen sumber opsional: kalau user masih melampirkan file, teksnya
+            // diekstrak ulang (stateless, tanpa menyimpan state di server).
+            $documentText = '';
+            $dmsLink = null;
+            $dmsInfo = null;
+            if ($request->hasFile('file')) {
+                $file = $request->file('file');
+                $documentText = $this->docParser->extractText($file->getPathname(), $file->getClientOriginalExtension());
+                
+                // Upload to DMS and get shareable link
+                $username = $request->header('username', 'system');
+                $dmsResult = $this->uploadToDmsAndGetLink($file, $username);
+                
+                if ($dmsResult['success']) {
+                    $dmsLink = $dmsResult['share_link'];
+                    $dmsInfo = [
+                        'doc_id' => $dmsResult['doc_id'],
+                        'doc_name' => $dmsResult['doc_name'],
+                        'share_link' => $dmsResult['share_link'],
+                    ];
+                }
+            }
+
+            $aiResponse = $this->askAIToChat($documentText, $quiz, $messages, $instruction, $dmsLink, $uploadType);
+            
+            // Add DMS info to response if available
+            if ($dmsInfo) {
+                $aiResponse['dms'] = $dmsInfo;
+            }
+
+            return response()->json($aiResponse, 200);
+        } catch (\Exception $e) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Gagal memproses AI Chat: ' . $e->getMessage()
+            ], 500);
         }
-        
+    }
+
+    private function askAIToParse(string $documentText, string $extraInstruction = '')
+    {
         // STRATEGI DIET PAYLOAD: Minta format minimalis ke AI untuk menghemat token hingga 70%
         $prompt = "Berikut adalah teks mentah dari dokumen kuis yang harus kamu analisis:\n"
             . "=========================================\n"
@@ -679,11 +852,37 @@ class QuizController extends Controller
             . "3. SANITASI KARAKTER: Bersihkan semua control character, tab tersembunyi, atau karakter aneh dari dokumen asli agar JSON murni valid.\n\n"
             . "PERINGATAN: Sediakan output murni JSON mentah yang valid tanpa teks pembuka, penutup, atau markdown ```json!";
 
+        // Instruksi bebas dari pengguna (kotak teks tambahan) ditempel di akhir agar
+        // tetap diprioritaskan tanpa boleh merusak skema JSON & aturan format di atas.
+        if ($extraInstruction !== '') {
+            $prompt .= "\n\nINSTRUKSI TAMBAHAN DARI PENGGUNA (UTAMAKAN ini selama TIDAK melanggar skema JSON & aturan format di atas):\n"
+                . $extraInstruction;
+        }
+
+        $aiData = $this->askNineRouterJson($prompt);
+
+        return $this->buildQuizFromAi($aiData);
+    }
+
+    /**
+     * Tembak 9router (model combo) dan kembalikan isi JSON asisten yang sudah di-decode.
+     * Menyatukan logika transport + pembersihan + decode agar dipakai bersama oleh
+     * parser upload maupun chat interaktif.
+     */
+    private function askNineRouterJson(string $prompt): array
+    {
+        $apiKey = config('ninerouter.api_key');
+        $apiUrl = config('ninerouter.url');
+
+        if (empty($apiKey) || empty($apiUrl)) {
+            throw new \Exception("Konfigurasi NINEROUTER_API_KEY atau NINEROUTER_URL belum diset.");
+        }
+
         $response = Http::withHeaders([
             'Authorization' => "Bearer {$apiKey}",
             'Content-Type' => 'application/json',
         ])
-            ->timeout(120)
+            ->timeout(180)
             ->connectTimeout(15)
             ->post($apiUrl, [
                 "model" => "profitsol-document-extractor-combo",
@@ -704,12 +903,10 @@ class QuizController extends Controller
             throw new \Exception("9router API Error (HTTP " . $response->status() . "): " . $response->body());
         }
 
-        $rawBody = $response->body();
-        $rawBody = trim($rawBody);
+        $rawBody = trim($response->body());
 
         if (str_contains($rawBody, 'data: [DONE]')) {
-            $rawBody = str_replace('data: [DONE]', '', $rawBody);
-            $rawBody = trim($rawBody);
+            $rawBody = trim(str_replace('data: [DONE]', '', $rawBody));
         }
 
         $result = json_decode($rawBody, true, 512, JSON_INVALID_UTF8_SUBSTITUTE);
@@ -765,10 +962,22 @@ class QuizController extends Controller
             throw new \Exception("Format JSON kuis rusak (" . json_last_error_msg() . ")" . $hint);
         }
 
-        // ==========================================
-        // PERAKITAN STRUKTUR AKHIR (LAKUKAN DI LARAVEL)
-        // ==========================================
-        // Di sini Laravel yang menyusun skema kaku Quasar, menghemat beban token AI secara ekstrem!
+        if (!is_array($aiData)) {
+            throw new \Exception("Struktur JSON dari AI tidak sesuai (bukan objek).");
+        }
+
+        return $aiData;
+    }
+
+    /**
+     * Rakit struktur akhir kuis Quasar dari format minimalis AI.
+     * Di sini Laravel yang menyusun skema kaku, menghemat beban token AI secara ekstrem!
+     * 
+     * @param bool $addNumbering If true, adds "N.\t" prefix to questions without numbering.
+     *                           Set to false for chat to respect AI's formatting choices.
+     */
+    private function buildQuizFromAi(array $aiData, bool $addNumbering = true): array
+    {
         $finalData = [
             "id" => null,
             "title" => $aiData['title'] ?? 'AI Generated Quiz',
@@ -779,11 +988,13 @@ class QuizController extends Controller
             "ans" => []
         ];
 
-        $formIdCounter = 2602;
         $quizzes = $aiData['quizzes'] ?? [];
 
         foreach ($quizzes as $index => $quiz) {
             $seq = $index + 1;
+            
+            // Generate unique ID for each question to prevent index tracking issues
+            $uniqueId = 'ai-q-' . uniqid() . '-' . $index;
 
             // 1. Rakit Form Kuis Kaku
             $detailData = [];
@@ -798,14 +1009,25 @@ class QuizController extends Controller
                 }
             }
 
+            // Use the AI's label as-is for chat (no automatic numbering)
+            // For upload, add numbering if not present
+            $questionText = $quiz['q'] ?? '';
+            if ($addNumbering) {
+                $hasNumbering = preg_match('/^\s*\d+[\.\)]\s*/', $questionText);
+                $label = $hasNumbering 
+                    ? $this->italicizeSecondLang($questionText)
+                    : $seq . ".\t" . $this->italicizeSecondLang($questionText);
+            } else {
+                $label = $this->italicizeSecondLang($questionText);
+            }
+
             $finalData['forms'][] = [
-                "id" => null,
+                "id" => $uniqueId,
                 "type" => "form",
                 "required" => false,
-                // "seq_name" => $seq,
                 "seq_name" => 1,
                 "content" => [
-                    "label" => $seq . ".\t" . $this->italicizeSecondLang($quiz['q'] ?? ''),
+                    "label" => $label,
                     "component" => [
                         "label" => "Multiple Choice",
                         "category" => "multiple",
@@ -827,6 +1049,191 @@ class QuizController extends Controller
         }
 
         return $finalData;
+    }
+
+    /**
+     * Ubah snapshot kuis dari frontend menjadi format minimalis yang sama dengan
+     * output parser, supaya AI tidak perlu menerima payload Quasar yang boros token.
+     */
+    private function compactQuizContext(array $quiz): array
+    {
+        $quizzes = [];
+        $forms = $quiz['forms'] ?? [];
+        $ans = $quiz['ans'] ?? [];
+        $exp = $quiz['exp'] ?? [];
+
+        foreach ($forms as $i => $form) {
+            if (($form['type'] ?? '') === 'html') {
+                continue;
+            }
+
+            $options = [];
+            foreach (($form['content']['detail_data'] ?? []) as $opt) {
+                $key = $opt['value'] ?? '';
+                if ($key === '') {
+                    continue;
+                }
+                $label = (string) ($opt['label'] ?? '');
+                $label = preg_replace('/^\s*[A-Za-z]\.\s*/', '', $label);
+                $label = preg_replace('/<\/?(i|em|b|strong|br|span)[^>]*>/i', '', $label);
+                $options[$key] = trim($label);
+            }
+
+            $q = (string) ($form['content']['label'] ?? '');
+            // Keep the full label (including numbering like "1.\t") so AI can control it
+            $q = str_replace(['<br>', '<br/>', '<br />'], "\n", $q);
+            $q = preg_replace('/<\/?(i|em|b|strong|br|span)[^>]*>/i', '', $q);
+
+            $expText = (string) ($exp[$i] ?? '');
+            $expText = str_replace(['<br>', '<br/>', '<br />'], "\n", $expText);
+            $expText = preg_replace('/<\/?(i|em|b|strong|br|span)[^>]*>/i', '', $expText);
+
+            $quizzes[] = [
+                'q' => trim($q),
+                'options' => $options,
+                'exp' => trim($expText) === '-' ? '' : trim($expText),
+                'ans' => $ans[$i] ?? '',
+            ];
+        }
+
+        return [
+            'title' => $quiz['title'] ?? '',
+            'quizzes' => $quizzes,
+        ];
+    }
+
+    /**
+     * Chat interaktif stateless: kirim riwayat + snapshot kuis ke AI, terima balasan
+     * + patch kuis / setup / usulan share. Share TIDAK pernah diubah otomatis.
+     */
+    private function askAIToChat(string $documentText, array $quiz, array $messages, string $instruction, ?string $dmsLink = null, string $uploadType = 'questions'): array
+    {
+        $context = $this->compactQuizContext($quiz);
+        $contextJson = json_encode($context, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+        $transcript = '';
+        foreach ($messages as $m) {
+            $role = (($m['role'] ?? 'user') === 'assistant') ? 'ASSISTANT' : 'USER';
+            $content = trim((string) ($m['content'] ?? ''));
+            if ($content !== '') {
+                $transcript .= $role . ": " . $content . "\n";
+            }
+        }
+
+        $prompt = "Kamu adalah asisten pembuat bank soal kuis (question bank). Bantu pengguna "
+            . "menyusun, mengubah, menerjemahkan, dan mengatur kuis.\n\n";
+
+        // Handle document based on upload type
+        if ($documentText !== '') {
+            if ($uploadType === 'material') {
+                $prompt .= "Dokumen berikut adalah MATERI REFERENSI/PEMBELAJARAN (bukan untuk dikonversi langsung menjadi soal):\n"
+                    . "=========================================\n"
+                    . $documentText . "\n"
+                    . "=========================================\n\n"
+                    . "PENTING: Dokumen ini adalah materi referensi. JANGAN otomatis mengkonversinya menjadi soal kuis. "
+                    . "Gunakan konten ini sebagai konteks/referensi saat pengguna meminta perubahan pada kuis. "
+                    . "Hanya buat soal jika pengguna secara eksplisit memintanya.\n\n";
+            } else {
+                // uploadType === 'questions'
+                $prompt .= "Teks dokumen sumber kuis (untuk dikonversi menjadi soal):\n"
+                    . "=========================================\n"
+                    . $documentText . "\n"
+                    . "=========================================\n\n"
+                    . "Dokumen ini dimaksudkan untuk dikonversi menjadi soal kuis jika sesuai dengan instruksi pengguna.\n\n";
+            }
+        }
+
+        // Include DMS link if file was uploaded
+        if ($dmsLink) {
+            $prompt .= "Dokumen sumber telah diunggah ke DMS dan dapat diakses di: " . $dmsLink . "\n";
+            $prompt .= "Jika pengguna meminta link dokumen, gunakan link di atas.\n\n";
+        }
+
+        $prompt .= "Kondisi kuis SAAT INI (format minimalis JSON):\n"
+            . $contextJson . "\n\n";
+
+        $currentSetup = $quiz['setupTraining'] ?? null;
+        if (is_array($currentSetup) && !empty($currentSetup)) {
+            $prompt .= "Pengaturan kuis SAAT INI (setupTraining):\n"
+                . json_encode($currentSetup, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n\n";
+        }
+
+        if ($transcript !== '') {
+            $prompt .= "Riwayat percakapan sejauh ini:\n" . $transcript . "\n";
+        }
+
+        $prompt .= "Instruksi terbaru pengguna:\n" . ($instruction !== '' ? $instruction : '(tidak ada)') . "\n\n"
+            . "Kembalikan HANYA JSON valid dengan struktur berikut (field opsional boleh dihilangkan):\n"
+            . "{\n"
+            . "  \"reply\": \"balasan singkat & ramah untuk pengguna, pakai bahasa yang sama dengan pengguna\",\n"
+            . "  \"title\": \"judul kuis (hanya jika berubah)\",\n"
+            . "  \"quizzes\": [\n"
+            . "    { \"q\": \"[Label lengkap soal, termasuk penomoran jika ada, contoh: \\\"1.\\\\tApa itu X?\\\" atau tanpa nomor]\", \"options\": { \"A\": \"[opsi]\" }, \"exp\": \"[penjelasan atau kosong]\", \"ans\": \"[Huruf kunci atau array huruf]\" }\n"
+            . "  ],\n"
+            . "  \"setupTraining\": { \"[key pengaturan]\": \"[nilai]\" },\n"
+            . "  \"share\": { \"summary\": \"usulan berbagi dalam bahasa manusia\", \"emails\": [], \"isMainMenu\": false, \"selectedSharedMenu\": \"\", \"menuIcon\": \"\" }\n"
+            . "}\n\n"
+            . "ATURAN KETAT:\n"
+            . "1. Selalu sertakan \"reply\". Jika tidak ada perubahan soal, JANGAN sertakan \"quizzes\" (biar tidak menimpa yang ada).\n"
+            . "2. Field \"q\" berisi LABEL LENGKAP soal (termasuk penomoran seperti \"1.\\t\" jika ada). Pengguna bisa meminta Anda mengubah format label (misal: hapus penomoran, ganti format, dll). Pertahankan format yang diminta pengguna.\n"
+            . "3. \"quizzes\" mengikuti aturan yang sama dengan ekstraksi dokumen: kunci opsi dinamis (A,B,C,...), bilingual dipisah escape \\n (baris 1 = Indonesia, baris 2 = Inggris), dan HANYA field q & exp yang boleh memakai tag <i>...</i> untuk baris Inggris. Options harus teks polos.\n"
+            . "4. \"setupTraining\" hanya boleh berisi key berikut: defaultTypeChoice (\"multiple-radio\"|\"multiple-checkbox\"), defaultNumberOfChoice, showResult (bool), randomizeQuestion (bool), maxQuestionCount (int), skipNextButtonMedia (bool), showRightKeysAnswer (bool), showRightKeysAnswerLocation (\"end\"|\"each\"), setUpTimer (bool), timerEveryQuestion (bool), hourTimer (int), minTimer (int), secTimer (int), minPass (int), startQuiz, endQuiz.\n"
+            . "5. \"share\" SIFATNYA USULAN saja. Jangan pernah mengubah soal/setup karena permintaan berbagi. Untuk peran (roles) cukup jelaskan di \"summary\".\n"
+            . "6. Output JSON mentah tanpa markdown atau teks tambahan.\n";
+
+        // Add specific instruction for material type
+        if ($uploadType === 'material') {
+            $prompt .= "7. Karena dokumen adalah materi referensi, JANGAN sertakan \"quizzes\" kecuali pengguna secara eksplisit meminta untuk membuat soal dari materi tersebut.\n";
+        }
+
+        $aiData = $this->askNineRouterJson($prompt);
+
+        $response = [
+            'reply' => $aiData['reply'] ?? 'Permintaan diproses.',
+            'quiz' => null,
+            'setupTraining' => null,
+            'share' => null,
+        ];
+
+        // Only apply quiz changes if uploadType is 'questions' OR if AI explicitly returned quizzes
+        // (user might have asked to generate questions from material)
+        if (!empty($aiData['quizzes']) && is_array($aiData['quizzes'])) {
+            $patched = $this->buildQuizFromAi([
+                'title' => $aiData['title'] ?? ($quiz['title'] ?? 'AI Generated Quiz'),
+                'quizzes' => $aiData['quizzes'],
+            ], false);
+
+            // Pertahankan blok HTML (materi/teks pengantar) pada posisi semula,
+            // karena konteks minimalis tidak menyertakannya sehingga AI tidak
+            // bisa mengembalikannya. ans/exp ikut disisipkan agar tetap selaras
+            // dengan indeks forms (frontend mengindeks jawaban per posisi form).
+            $htmlRows = [];
+            foreach (($quiz['forms'] ?? []) as $i => $form) {
+                if (($form['type'] ?? '') === 'html') {
+                    $htmlRows[] = ['index' => $i, 'row' => $form];
+                }
+            }
+            $offset = 0;
+            foreach ($htmlRows as $html) {
+                $pos = min($html['index'] + $offset, count($patched['forms']));
+                array_splice($patched['forms'], $pos, 0, [$html['row']]);
+                array_splice($patched['ans'], $pos, 0, [""]);
+                array_splice($patched['exp'], $pos, 0, ["-"]);
+                $offset++;
+            }
+
+            $response['quiz'] = $patched;
+        }
+
+        if (!empty($aiData['setupTraining']) && is_array($aiData['setupTraining'])) {
+            $response['setupTraining'] = $aiData['setupTraining'];
+        }
+
+        if (!empty($aiData['share']) && is_array($aiData['share'])) {
+            $response['share'] = $aiData['share'];
+        }
+
+        return $response;
     }
 
     /**
