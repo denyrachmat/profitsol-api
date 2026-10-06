@@ -133,7 +133,7 @@ class SyncBarang implements ShouldQueue
                             'ITMD1' => trim($barang['ITMD1']),
                             'SPTNO' => trim($barang['SPTNO']),
                             'UOM' => $getDataItem ? $getDataItem['MITM_STKUOM'] : '',
-                            'TTLQTY' => round(abs((int) $barang['QTY']), 4),
+                            'TTLQTY' => round(abs((int) $barang['TTLQTY']), 4),
                             'CURCD' => $barang['CURCD'],
                             'PRICE' => round((float) $barang['PRICE'], 6),
                             'TTLAMOUNT' => round((float) $barang['TTLAMOUNT'], 6),
