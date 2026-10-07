@@ -1,4 +1,4 @@
-<?php
+﻿<?php
 use App\Http\Controllers\API\AMS\ApprovalController;
 use App\Http\Controllers\API\AMS\ApprovalDocSignController;
 use App\Http\Controllers\API\AMS\ApprovalExternalController;
@@ -594,3 +594,4 @@ Route::get('testredis', function () {
 Route::get('local/temp/{path}', function (string $path) {
     return Storage::disk('local')->download($path);
 })->name('local.temp');
+

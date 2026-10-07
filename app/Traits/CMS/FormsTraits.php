@@ -151,26 +151,36 @@ trait FormsTraits
     {
         $collection = $items instanceof \Illuminate\Support\Collection ? $items : collect($items);
 
-        return $collection->map(function ($item) {
+        if ($collection->isEmpty()) {
+            return $collection;
+        }
+
+        // Fetch all form tags in one query instead of one gencode call per form
+        $ids = $collection->map(function ($item) {
+            return is_array($item) ? ($item['id'] ?? null) : ($item->id ?? null);
+        })
+            ->filter(fn ($id) => $id !== null)
+            ->map(fn ($id) => (string) $id)
+            ->unique()
+            ->values()
+            ->all();
+
+        $tagsMap = [];
+        if (count($ids) > 0) {
+            $rows = PortalGencode::select('pgm_value', 'pgm_value2')
+                ->where('pgm_code', 'CMS_FORM_TAGS_LIST')
+                ->whereIn(DB::raw(SqlDialect::castText('pgm_value', 'sqlsrv')), $ids)
+                ->get();
+
+            foreach ($rows as $row) {
+                $tagsMap[(string) $row->pgm_value][] = (string) $row->pgm_value2;
+            }
+        }
+
+        return $collection->map(function ($item) use ($tagsMap) {
             $id = is_array($item) ? ($item['id'] ?? null) : ($item->id ?? null);
 
-            $tagsData = $this->getDataGencode(
-                'CMS_FORM_TAGS_LIST',
-                ['pgm_value' => (string) $id],
-                ['tags' => 'pgm_value2|string'],
-                [],
-                false,
-                false
-            );
-
-            $tags = [];
-            if (!empty($tagsData)) {
-                foreach ($tagsData as $tagItem) {
-                    if (isset($tagItem['tags'])) {
-                        $tags[] = $tagItem['tags'];
-                    }
-                }
-            }
+            $tags = $tagsMap[(string) $id] ?? [];
 
             if (is_array($item)) {
                 $item['tags'] = $tags;

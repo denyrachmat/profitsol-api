@@ -5,6 +5,7 @@ namespace App\Models\CMS;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Awobaz\Compoships\Compoships;
+use App\Database\Eloquent\Relations\ChunkedComposhipsHasOne;
 
 class FormMultiDet extends Model
 {
@@ -20,6 +21,11 @@ class FormMultiDet extends Model
     
     public function formAnswer()
     {
-        return $this->hasOne(FormAnswerDet::class, ['cfmd_id', 'cfm_val'], ['id', 'cfmd_value']);
+        return new ChunkedComposhipsHasOne(
+            (new FormAnswerDet)->newQuery(),
+            $this,
+            ['cfmd_id', 'cfm_val'],
+            ['id', 'cfmd_value']
+        );
     }
 }

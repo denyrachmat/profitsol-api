@@ -114,6 +114,81 @@ trait TrainingTraits
         return $hasil;
     }
 
+    /**
+     * Bulk grade + pass status for many users on one quiz, mirroring the exact
+     * math of getTrainingList() but in a single query (no per-user quiz load).
+     */
+    public function getGradesBulk(array $emails, $id)
+    {
+        if (count($emails) === 0) {
+            return [];
+        }
+
+        $rows = FormMasterTitle::withoutGlobalScope(SoftDeletingScope::class)
+            ->from('cms_form_mstr_title as cfmt')
+            ->select(
+                'cfsd2.cfsd_to as username',
+                DB::raw('MAX(cfaud.tot_question) as tot_question'),
+                DB::raw('SUM(cfaud.cfm_val) as total_answer'),
+                DB::raw("
+                    CASE WHEN SUM(cfaud.cfm_val) > 0 AND (SUM(CAST(cfaud.cfm_val as decimal(12,2))) / NULLIF(MAX(cfaud.tot_question), 0) * 100) >= cfsd.cfsd_min_pass
+                        THEN 'PASSED'
+                        ELSE 'NOT PASSED'
+                    END AS status
+                ")
+            )
+            ->join(DB::raw('cms_form_share_det cfsd2'), 'cfsd2.cfmt_id', 'cfmt.id')
+            ->where('cfmt.id', $id)
+            ->where('cfmt_quiz_flag', 1)
+            ->whereNull('cfmt.deleted_at')
+            ->whereIn('cfsd2.cfsd_to', $emails)
+            ->leftjoin(DB::raw('(
+                SELECT
+                    cfaud.cfm_id,
+                    cfaud.cfaud_batch,
+                    cfaud.p_u_username,
+                    MAX(cfaud.deleted_at) as deleted_at,
+                    MAX(cfaud.created_at) as created_at,
+                    SUM(CASE WHEN ' . SqlDialect::castText('cfad.cfm_val', 'sqlsrv_cms') . ' = ' . SqlDialect::castText('cfaud.cfm_val', 'sqlsrv_cms') . ' and cfaud.deleted_at is null
+                        then 1
+                        else 0
+                    end) as cfm_val,
+                    count(cfad.id) as tot_question
+                FROM cms_form_ans_user_det cfaud
+                LEFT JOIN cms_form_ans_det cfad ON cfaud.cfm_id = cfad.cfm_id
+                    AND cfaud.cfmd_id = cfad.cfmd_id
+                    AND cfaud.deleted_at is null
+                GROUP BY
+                    cfaud.cfm_id,
+                    cfaud.p_u_username,
+                    cfaud.cfaud_batch
+            ) as cfaud'), function ($j) {
+                $j->on('cfmt.id', 'cfaud.cfm_id');
+                $j->on('cfsd2.cfsd_to', 'cfaud.p_u_username');
+            })
+            ->leftjoin('cms_form_setup_det as cfsd', 'cfmt.id', 'cfsd.cfmt_id')
+            ->groupBy('cfsd2.cfsd_to', 'cfsd.cfsd_min_pass')
+            ->get();
+
+        $hasil = [];
+        foreach ($rows as $row) {
+            $key = (string) $row->username;
+            if (isset($hasil[$key])) {
+                continue;
+            }
+
+            $total = (int) $row->total_answer;
+            $tot = (int) $row->tot_question;
+
+            $hasil[$key] = [
+                'cfm_val' => ($total > 0 && $tot > 0) ? round(($total / $tot) * 100, 2) : 0,
+                'status' => $row->status,
+            ];
+        }
+
+        return $hasil;
+    }
+
     public function getResult($id, $username){
         $dataAnswers = FormAnswerDet::where('cfm_id', $id)->get();
         $dataHeader = FormMasterTitle::where('id', $id)->with([

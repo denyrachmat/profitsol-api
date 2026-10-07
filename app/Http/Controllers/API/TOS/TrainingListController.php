@@ -64,6 +64,7 @@ class TrainingListController extends BaseController
         
         $hasil = User::select(
             'email',
+            'username',
             DB::raw("CONCAT(pud_first_name, ' '," . SqlDialect::coalesce('pud_last_name', "''", 'sqlsrv') . ") as fullname"),
             DB::raw("(
                 SELECT MIN(created_at) FROM STX_CMS.dbo.cms_form_ans_user_det cfaud
@@ -99,14 +100,19 @@ class TrainingListController extends BaseController
 
         // return $hasil;
 
+        // Compute grade/status for every user in one bulk query instead of
+        // loading the whole quiz per user (was the main slowdown here).
+        $grades = $this->getGradesBulk(array_column($hasil, 'email'), $id);
+
         $hasilFinal = [];
         foreach ($hasil as $key => $value) {
-            $getGrade = $this->getTrainingList($value['email'], $id);
+            $grade = $grades[(string) $value['email']] ?? ($grades[(string) $value['username']] ?? null);
+            unset($value['username']);
             $hasilFinal[] = array_merge(
                 $value,
                 [
-                    'grade' => $getGrade[0]['cfm_val'],
-                    'status' => $getGrade[0]['status']
+                    'grade' => $grade['cfm_val'] ?? 0,
+                    'status' => $grade['status'] ?? 'NOT PASSED'
                 ]
             );
         }
