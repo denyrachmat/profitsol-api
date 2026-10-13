@@ -68,6 +68,8 @@ class MRPWeeklyBasedController extends Controller
                 'first_date' => $request->input('first_date'), //this is po issue date
                 'po_rel_date' => $request->input('po_rel_date'),
                 'mrp_cutoff_date' => $request->input('mrp_cutoff_date'),
+                'week_count' => (int) $request->input('week_count', 98),
+                'lt' => (int) $request->input('lt', 21),
             ],
             $request->input('type_mrp', 'New MRP scheme (weekly base)'),
             49
@@ -89,6 +91,8 @@ class MRPWeeklyBasedController extends Controller
                 'po_rel_date' => $poRelDate,
                 'po_iss_date' => $poIssDate,
                 'mrp_cutoff_date' => $mrpCutoffDate,
+                'week_count' => (int) $weekCount,
+                'lt' => (int) $lt,
             ],
             'New MRP scheme (weekly base)',
             49,
