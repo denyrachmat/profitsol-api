@@ -40,7 +40,9 @@ class ExportMRPSchemeWeekly implements FromCollection, WithHeadings, WithEvents
         $lastDate = (new \DateTime($firstDate))->modify('+' . ($weekCount * 7 - 1) . ' days')->format('Y-m-d');
         $lt = $this->data['lt'] ?? 21;
         $firstDayOfMonth = (new \DateTime($firstDate))->modify('first day of this month')->format('Y-m-d');
-        $dataHeaders = $this->getData($firstDayOfMonth, $lastDate, $lt);
+        // Exact week-count columns: the date range starts at the first of the
+        // month (to align with the per-LT data grid), so trim to $weekCount.
+        $dataHeaders = array_slice($this->getData($firstDayOfMonth, $lastDate, $lt), 0, $weekCount);
 
         // $getLeadTimeList = DB::connection('sqlsrv_mega_sme')->table('MITM_TBL')->select('MITM_ETALT')->distinct()->where('MITM_ETALT', '>', 0)->get()->toArray();
         $getLeadTimeList = $this->getListLT();
@@ -278,8 +280,10 @@ class ExportMRPSchemeWeekly implements FromCollection, WithHeadings, WithEvents
 
                 $startRow = 11;
                 $startCol = 3;
+                $weekCols = count($this->resultWeeks);
                 foreach ($this->dataPerlist as $key => $value) {
-                    foreach ($value as $keyDateDet => $valueDateDet) {
+                    $cells = array_slice($value, 0, $weekCols);
+                    foreach ($cells as $keyDateDet => $valueDateDet) {
                         $colLetter = $this->toAlpha($startCol);
                         $cellValue = $event->sheet->getCell($colLetter . $startRow)->getValue();
 
@@ -291,7 +295,7 @@ class ExportMRPSchemeWeekly implements FromCollection, WithHeadings, WithEvents
 
                         $startCol++;
 
-                        if (end($value) === $valueDateDet) {
+                        if (end($cells) === $valueDateDet) {
                             $colIndex = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::columnIndexFromString($highestColumn);
                             for ($col = $startCol; $col <= $colIndex; $col++) {
                                 $colLetter = $this->toAlpha($col);
