@@ -341,7 +341,11 @@ class ExportMRPSchemeWeekly implements FromCollection, WithHeadings, WithEvents
             logger('URL Get LT List', [$url]);
 
             if ($response->getStatusCode() === 200) {
-                return json_decode((string) $response->getBody(), true) ?: [];
+                $body = (string) $response->getBody();
+                // Strip a leading UTF-8 BOM; PHP's json_decode returns null when
+                // the payload starts with EF BB BF (otherwise this list is empty).
+                $body = preg_replace('/^\xEF\xBB\xBF/', '', $body);
+                return json_decode($body, true) ?: [];
             }
         } catch (\Exception $e) {
             logger('Error fetching LT list: ' . $e->getMessage());
