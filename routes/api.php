@@ -24,6 +24,7 @@ use Illuminate\Support\Facades\Route;
 
 use App\Http\Controllers\API\CMS\FormController;
 use App\Http\Controllers\API\CMS\QuizController;
+use App\Http\Controllers\API\CMS\MediaController;
 use App\Http\Controllers\API\CMS\DatasetController;
 use App\Http\Controllers\API\CMS\DashboardController;
 use App\Http\Controllers\API\DMS\DocumentController;
@@ -229,6 +230,9 @@ Route::group(['prefix' => 'cms'], function () {
     Route::resource('forms', FormController::class);
     Route::get('forms/{id}/{tags?}', [FormController::class, 'show']);
     Route::post('formsDetail', [FormController::class, 'showDetail']);
+
+    // Media: upload images once, store only the returned URL in page content.
+    Route::post('uploadImage', [MediaController::class, 'uploadImage']);
 
     Route::post('storeAnswers', [FormController::class, 'storeAnswers']);
     Route::post('storeBulkAnswers', [FormController::class, 'storeBulkAnswers']);

@@ -144,6 +144,61 @@ class FormController extends BaseController
             ]);
         }
 
+        // Page-as-post (option 2): a Page (flag 2) can opt into the posts feed
+        // while remaining a Page. Needs the FP_INCLUDE_IN_FEED marker, its
+        // categories (FP_TAGS_LIST) and a publish date (FP_PUBLISH_POSTS).
+        if ((int) $request->isQuiz === 2 && $request->has('feedInclude')) {
+            $pageId = $insertMaster->id;
+
+            if ($request->boolean('feedInclude')) {
+                PortalGencode::where('pgm_code', 'FP_INCLUDE_IN_FEED')
+                    ->where('pgm_value', $pageId)
+                    ->forceDelete();
+
+                PortalGencode::create([
+                    'pgm_code' => 'FP_INCLUDE_IN_FEED',
+                    'pgm_value' => $pageId,
+                    'pgm_value2' => '1',
+                    'pgm_desc' => 'Include page in posts feed',
+                    'pgm_created_by' => $request->header('username'),
+                ]);
+            } else {
+                PortalGencode::where('pgm_code', 'FP_INCLUDE_IN_FEED')
+                    ->where('pgm_value', $pageId)
+                    ->forceDelete();
+            }
+
+            // Categories for the feed (same table posts use).
+            PortalGencode::where('pgm_code', 'FP_TAGS_LIST')
+                ->where('pgm_value', $pageId)
+                ->forceDelete();
+
+            $feedCategories = array_values(array_unique(array_filter(
+                (array) $request->input('feedCategories', []),
+                function ($cat) {
+                    return $cat !== null && $cat !== '' && $cat !== 'all';
+                }
+            )));
+
+            foreach ($feedCategories as $cat) {
+                PortalGencode::create([
+                    'pgm_code' => 'FP_TAGS_LIST',
+                    'pgm_value' => $pageId,
+                    'pgm_value2' => $cat,
+                    'pgm_desc' => 'Tags assignment',
+                    'pgm_created_by' => $request->header('username'),
+                ]);
+            }
+
+            // Publishing is intentionally NOT automatic. A newly included page
+            // has no FP_PUBLISH_POSTS row, so it starts UNPUBLISHED and hidden
+            // from published feeds. Publishing is done from the "Published"
+            // toggle in Post Management (fpmanager/publishPost), which writes
+            // FP_PUBLISH_POSTS and sends the subscriber notifications. Saving a
+            // page here does not change an existing publish state (avoids
+            // unpublishing a live post / duplicate notifications on re-publish).
+        }
+
         // Form-level category tags (Create Forms Content). Forms keep their own
         // vocabulary (CMS_FORM_TAGS) and assignment list (CMS_FORM_TAGS_LIST),
         // fully separate from the front page's FP_POST_TAGS/FP_TAGS_LIST.
@@ -927,7 +982,7 @@ class FormController extends BaseController
      * @param  int  $id
      * @return \Illuminate\Http\Response
      */
-    public function show($id, $tags = '', $showMax = 0, $orderBy = [], $isPublisedOnly = false, $isPaginated = false, $page = 1, $users = '', $filter = [])
+    public function show($id, $tags = '', $showMax = 0, $orderBy = [], $isPublisedOnly = false, $isPaginated = false, $page = 1, $users = '', $filter = [], $includePages = true)
     {
         // return [$id, $tags, $showMax, $orderBy, $isPublisedOnly, $isPaginated, $page];
         $dataBuild = formMasterTitle::with(['quizSetup', 'shared']);
@@ -970,30 +1025,58 @@ class FormController extends BaseController
             ])->where('cfmt_quiz_flag', 1)
                 ->get();
         } elseif ($id === 'page' || $id === 'post') {
-            $dataBuild->select('cms_form_mstr_title.*', 'pgTags.pgm_value2 as tags')->where('cfmt_quiz_flag', $id === 'page' ? 2 : 3);
+            $dataBuild->select('cms_form_mstr_title.*');
 
-            $dataBuild->leftjoin(DB::raw('STX_PORTAL.dbo.portal_gencode_mstr as pgTags'), function ($join) {
-                $join->on(DB::raw('STX_CMS.dbo.cms_form_mstr_title.id'), '=', 'pgTags.pgm_value')
-                    ->where('pgTags.pgm_code', 'FP_TAGS_LIST')
-                    ->whereNotNull('pgTags.pgm_value2');
-            });
+            if ($id === 'post' && $includePages) {
+                // Posts (flag 3) plus Pages (flag 2) that opted into the feed.
+                $dataBuild->where(function ($q) {
+                    $q->where(DB::raw('cms_form_mstr_title.cfmt_quiz_flag'), 3)
+                        ->orWhere(function ($q2) {
+                            $q2->where(DB::raw('cms_form_mstr_title.cfmt_quiz_flag'), 2)
+                                ->whereExists(function ($sub) {
+                                    $sub->select(DB::raw(1))
+                                        ->from('STX_PORTAL.dbo.portal_gencode_mstr as feedMark')
+                                        ->whereColumn('feedMark.pgm_value', 'cms_form_mstr_title.id')
+                                        ->where('feedMark.pgm_code', 'FP_INCLUDE_IN_FEED')
+                                        ->whereNull('feedMark.deleted_at');
+                                });
+                        });
+                });
+            } elseif ($id === 'post') {
+                // Posts only (includePages = false).
+                $dataBuild->where(DB::raw('cms_form_mstr_title.cfmt_quiz_flag'), 3);
+            } else {
+                $dataBuild->where(DB::raw('cms_form_mstr_title.cfmt_quiz_flag'), 2);
+            }
 
+            // `publish_date` / `published_at` sort by the FP_PUBLISH_POSTS date
+            // (so opted-in pages land by their chosen publish date). Everything
+            // else sorts on the cms_form_mstr_title column. Note: no fan-out
+            // join is used, so an ordinary ORDER BY is fine without DISTINCT.
+            $orderByPublishDate = false;
             if (count($orderBy) > 0) {
                 foreach ($orderBy as $order) {
                     foreach ($order as $field => $direction) {
                         // Remove quotes from field and direction if they exist
                         $cleanField = trim($field, '"');
                         $cleanDirection = trim($direction, '"');
-                        $dataBuild->orderBy(DB::raw('cms_form_mstr_title.' . $cleanField), $cleanDirection);
+
+                        if (in_array($cleanField, ['publish_date', 'published_at', 'published'])) {
+                            $orderByPublishDate = true;
+                            $dataBuild->orderBy(DB::raw('pg.pgm_value2'), $cleanDirection);
+                        } else {
+                            $dataBuild->orderBy(DB::raw('cms_form_mstr_title.' . $cleanField), $cleanDirection);
+                        }
                     }
                 }
             }
 
-            if ($isPublisedOnly) {
+            if ($isPublisedOnly || $orderByPublishDate) {
                 $data = $dataBuild->join(DB::raw('STX_PORTAL.dbo.portal_gencode_mstr as pg'), function ($join) {
                     $join->on(DB::raw('STX_CMS.dbo.cms_form_mstr_title.id'), '=', 'pg.pgm_value')
                         ->where('pg.pgm_code', 'FP_PUBLISH_POSTS')
-                        ->whereNotNull('pg.pgm_value2');
+                        ->whereNotNull('pg.pgm_value2')
+                        ->whereNull('pg.deleted_at');
                 });
             }
 
@@ -1011,7 +1094,14 @@ class FormController extends BaseController
                 }));
 
                 if (count($decodedTagsArray) > 0) {
-                    $dataBuild->whereIn('pgTags.pgm_value2', $decodedTagsArray);
+                    $dataBuild->whereExists(function ($sub) use ($decodedTagsArray) {
+                        $sub->select(DB::raw(1))
+                            ->from('STX_PORTAL.dbo.portal_gencode_mstr as pgFilter')
+                            ->whereColumn('pgFilter.pgm_value', 'cms_form_mstr_title.id')
+                            ->where('pgFilter.pgm_code', 'FP_TAGS_LIST')
+                            ->whereIn('pgFilter.pgm_value2', $decodedTagsArray)
+                            ->whereNull('pgFilter.deleted_at');
+                    });
                 }
             }
 
@@ -1128,6 +1218,7 @@ class FormController extends BaseController
                     'desc' => $getDataGencode['desc'] ?? '',
                     'is_main' => !empty($getDataGencode['is_main']) ? $getDataGencode['is_main'] : '0',
                     'is_published' => !empty($getPublished) && !empty($getPublished['is_published']) ? 1 : 0,
+                    'publish_date' => !empty($getPublished['is_published']) ? $getPublished['is_published'] : '',
                     'categories_users' => $getCategoriesUsers ?? null,
                     'tags' => $getTags ?? [],
                     'hashtags' => $getHashTags ?? [],
@@ -1208,7 +1299,8 @@ class FormController extends BaseController
             $request->isPaginated ?? false,
             $request->page ?? 1,
             $request->users ?? '',
-            $request->filter ?? []
+            $request->filter ?? [],
+            $request->input('includePages', true)
         );
     }
 
@@ -2247,6 +2339,7 @@ PROMPT;
                 'label', 'url', 'color', 'customColor', 'labelColor', 'customLabelColor',
                 'variant', 'size', 'align', 'btnWidth', 'customWidth', 'customHeight',
                 'icon', 'iconPosition', 'padding', 'borderRadius', 'customCss', 'menuItems',
+                'linkType', 'linkPostUrl', 'linkPostTitle', 'linkCategory', 'linkCategoryTitle', 'linkTagsDisplay', 'linkPerPage',
             ],
             'divider' => ['style', 'thickness', 'color', 'marginY'],
             'spacer' => ['height'],
@@ -2747,13 +2840,54 @@ PROMPT;
                     'subscription' => $getSubscription
                 ]);
             } else {
+                // Page (flag 2). If it opted into the posts feed, return its
+                // feed settings so the page editor can prefill them.
+                $feedIncludeData = $this->getDataGencode(
+                    'FP_INCLUDE_IN_FEED',
+                    ['pgm_value' => $id],
+                    ['included' => 'pgm_value2|string'],
+                    [],
+                    true,
+                    false
+                );
+
+                $getFeedTagsData = $this->getDataGencode(
+                    'FP_TAGS_LIST',
+                    ['pgm_value' => $id],
+                    ['tags' => 'pgm_value2|string'],
+                    [],
+                    false,
+                    false
+                );
+
+                $feedCategories = [];
+                if (!empty($getFeedTagsData)) {
+                    foreach ($getFeedTagsData as $tagItem) {
+                        if (isset($tagItem['tags'])) {
+                            $feedCategories[] = $tagItem['tags'];
+                        }
+                    }
+                }
+
+                $getFeedPublished = $this->getDataGencode(
+                    'FP_PUBLISH_POSTS',
+                    ['pgm_value' => $id],
+                    ['publish_date' => 'pgm_value2|string'],
+                    [],
+                    true,
+                    false
+                );
+
                 $hasil = array_merge($data->toArray(), [
                     'url' => $getDataGencode['url'] ?? '',
                     'desc' => $getDataGencode['desc'] ?? '',
                     'is_main' => !empty($getDataGencode['is_main']) ? $getDataGencode['is_main'] : '0',
                     'tags' => [],
                     'hashtags' => [],
-                    'subscription' => !empty($getSubscription) ? $getSubscription : []
+                    'subscription' => !empty($getSubscription) ? $getSubscription : [],
+                    'feedInclude' => !empty($feedIncludeData),
+                    'feedCategories' => $feedCategories,
+                    'feedPublishDate' => $getFeedPublished['publish_date'] ?? '',
                 ]);
             }
 

@@ -805,8 +805,15 @@ class FrontPageController extends BaseController
 
             // return $dataForm['hashtags'] ?? [];
 
+            // Categories to match subscribers on: posts use `tags`; a page-as-post
+            // keeps its categories under `feedCategories`.
+            $notifCategories = array_values(array_unique(array_merge(
+                is_array($dataForm['tags'] ?? null) ? $dataForm['tags'] : [],
+                is_array($dataForm['feedCategories'] ?? null) ? $dataForm['feedCategories'] : []
+            )));
+
             // get list notification by category
-            foreach ($dataForm['tags'] ?? [] as $category) {
+            foreach ($notifCategories as $category) {
                 $dataSubscriberByCategory = $this->getSubscribedData(
                     'categories',
                     $category
@@ -891,7 +898,7 @@ class FrontPageController extends BaseController
                         null,
                         'post',
                         'email',
-                        $url . '/pages/' . ($dataForm['tags'][0] ?? 'uncategorized') . '/' . $dataForm['url'],
+                        $url . '/pages/' . ($notifCategories[0] ?? 'uncategorized') . '/' . $dataForm['url'],
                         '',
                         '',
                         $request->graph ?? null
