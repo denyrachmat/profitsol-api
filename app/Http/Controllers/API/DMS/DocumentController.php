@@ -51,6 +51,21 @@ class DocumentController extends BaseController
             return $this->handleError('Validation failed');
         }
 
+        // When the POST body exceeds post_max_size, PHP discards it entirely:
+        // $_POST and $_FILES come back empty. Without this guard the flow falls
+        // through to "No file provided for upload.", which the shared
+        // apiRequest helper silently swallows -- so the user saw nothing.
+        if (
+            (int) $req->header('Content-Length', 0) > 0
+            && empty($req->all())
+            && count($req->allFiles()) === 0
+        ) {
+            return $this->handleError(
+                'Upload failed: the request body was dropped because it exceeds the server post_max_size limit. Increase post_max_size / upload_max_filesize.',
+                ['file_all' => ['Request body too large for the server']]
+            );
+        }
+
         // Files must be persisted under the SAME owner identity folders use,
         // otherwise the list query (which resolves the alias user) never finds
         // them: upload reports success but the file never shows up.
@@ -69,6 +84,76 @@ class DocumentController extends BaseController
 
         // logger($req->all());
         $result = [];
+
+        // Multipart upload (real files, no base64): file_all[] sent as
+        // UploadedFiles. Written straight to disk with putFileAs so large files
+        // (e.g. videos) are streamed instead of loaded into memory, and aren't
+        // inflated ~33% like base64-in-JSON (which overran post_max_size and
+        // silently failed before).
+        if ($req->hasFile('file_all')) {
+            $uploads = $req->file('file_all');
+            if (!is_array($uploads)) {
+                $uploads = [$uploads];
+            }
+
+            $disk = $this->getDiskAlias($author, $req->dfm_root_mstr);
+            $dir = $this->getAliasFolderbyAuthor($author) . '/' . $folderPath;
+            $failed = [];
+
+            foreach ($uploads as $upload) {
+                if (!$upload || !$upload->isValid()) {
+                    $failed[] = $upload ? $upload->getClientOriginalName() : 'unknown';
+                    logger('store multipart skip: invalid upload', [
+                        'name' => $upload ? $upload->getClientOriginalName() : null,
+                        'error' => $upload ? $upload->getErrorMessage() : null,
+                    ]);
+                    continue;
+                }
+
+                $value = $upload->getClientOriginalName();
+
+                $storedPath = false;
+                try {
+                    $storedPath = $disk->putFileAs($dir, $upload, $value);
+                } catch (\Throwable $e) {
+                    logger('store multipart put failed', [
+                        'file' => $value,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+
+                // putFileAs returns false (instead of throwing) on some drivers.
+                if ($storedPath === false) {
+                    $failed[] = $value;
+                    continue;
+                }
+
+                $stored = DMSDocMstr::create([
+                    'p_u_username' => $author,
+                    'dfm_id' => $dfmId,
+                    'ddm_doc_name' => $value,
+                    'ddm_doc_real_name' => $value,
+                    'ddm_doc_size' => $upload->getSize(),
+                    'ddm_doc_flag' => $req->ddm_doc_flag,
+                    'dfm_root_mstr' => $req->dfm_root_mstr,
+                ]);
+
+                $result[] = $stored;
+            }
+
+            // Surface failures (so the UI shows something) instead of a silent
+            // "success" with nothing stored. Providing an `errors` object makes
+            // the shared apiRequest helper display the message.
+            if (count($result) === 0 && !empty($failed)) {
+                return $this->handleError(
+                    'Upload failed. The file(s) may exceed the server upload limit (upload_max_filesize/post_max_size).',
+                    ['file_all' => array_map(fn ($n) => $n . ' failed to upload', $failed)]
+                );
+            }
+
+            return $this->handleResponse($result, 'Store successfull !');
+        }
+
         if (is_array($req->fileName)) {
             foreach ($req->fileName as $key => $value) {
                 // Skip entries where the base64 payload is missing.
