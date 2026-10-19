@@ -25,10 +25,11 @@ class notifSentQueue implements ShouldQueue
     protected $type;
     protected $loc;
     protected $graph;
+    protected $preview;
     /**
      * Create a new job instance.
      */
-    public function __construct($from, $to, $title, $message, $startDate, $endDate, $type, $loc, $link = '', $icon = '', $hashIdLocation = '', $graph = null)
+    public function __construct($from, $to, $title, $message, $startDate, $endDate, $type, $loc, $link = '', $icon = '', $hashIdLocation = '', $graph = null, $preview = '')
     {
         $this->from = $from;
         $this->to = $to;
@@ -42,6 +43,7 @@ class notifSentQueue implements ShouldQueue
         $this->icon = $icon;
         $this->hashIdLocation = $hashIdLocation;
         $this->graph = $graph;
+        $this->preview = $preview;
     }
 
     /**
@@ -63,6 +65,7 @@ class notifSentQueue implements ShouldQueue
             'pnm_notif_loc' => $this->loc,
             'pnm_type' => $this->type,
             'graph' => $this->graph,
+            'pnm_preview' => $this->preview,
         ]));
     }
 }

@@ -847,6 +847,17 @@ class FrontPageController extends BaseController
 
             $getUsersDetail = $getListActiveUsers = app(UsersController::class)->userActiveOnly($dataForm['p_u_username'])->getOriginalContent()['data'][0] ?? null;
 
+            // Email preview: first image + first ~200 chars of body, rendered
+            // above the "View Post" button (mirrors the posts-widget card).
+            $previewText = $this->extractHtmlPreview($dataForm['forms'] ?? []);
+            $previewHtml = '';
+            if (!empty($this->headerImage)) {
+                $previewHtml .= '<img src="' . e($this->headerImage) . '" alt="" style="max-width:100%;height:auto;border-radius:8px;display:block;margin:0 auto 12px;">';
+            }
+            if ($previewText !== '') {
+                $previewHtml .= '<p style="color:#666;line-height:1.6;">' . e($previewText) . '</p>';
+            }
+
             // return $listNotifData;
             foreach ($listNotifData as $keyNotif => $valueNotif) {
                 $subscriber = $valueNotif['subscriber'] ?? '';
@@ -901,7 +912,8 @@ class FrontPageController extends BaseController
                         $url . '/pages/' . ($notifCategories[0] ?? 'uncategorized') . '/' . $dataForm['url'],
                         '',
                         '',
-                        $request->graph ?? null
+                        $request->graph ?? null,
+                        $previewHtml
                     )->onQueue('notifications');
                 }
             }
@@ -914,60 +926,121 @@ class FrontPageController extends BaseController
 
     public function extractHtmlPreview($forms)
     {
-        $preview = '';
+        $this->headerImage = null;
+        $text = '';
 
-        foreach ($forms as $form) {
-            // initialize/clear last header image
-            $this->headerImage = $this->headerImage ?? null;
+        if (is_array($forms)) {
+            foreach ($forms as $form) {
+                $this->scanPreviewForEmail($form, $this->headerImage, $text);
+            }
+        }
 
-            $preview = '';
+        $trimmed = trim($text);
+        return mb_substr($trimmed, 0, 200) . (mb_strlen($trimmed) > 200 ? '...' : '');
+    }
 
-            // recursive search for first HTML content (handles rows -> content arrays)
-            $findHtml = function ($items) use (&$findHtml, &$preview) {
-                foreach ($items as $it) {
-                    if (!is_array($it)) {
-                        continue;
+    /**
+     * Recursively find the first image + first text of a post/page for the email
+     * preview. Handles posts (html block) and page-builder blocks (text/html/
+     * image/gallery/columns/container/carousel), incl. `html` blocks whose
+     * content is a JSON string.
+     */
+    protected function scanPreviewForEmail($node, &$img, &$text)
+    {
+        if (!is_array($node)) {
+            return;
+        }
+
+        $content = $node['content'] ?? null;
+        if (is_string($content)) {
+            $decoded = json_decode($content, true);
+            if (is_array($decoded) && json_last_error() === JSON_ERROR_NONE) {
+                $content = $decoded;
+            }
+        }
+
+        // ---- first image ----
+        if ($img === null) {
+            if (is_string($content) && preg_match('/<img[^>]+src=["\']([^"\']+)["\']/i', $content, $m)) {
+                $img = $m[1];
+            } elseif (is_array($content)) {
+                foreach (['src', 'image', 'backgroundImage'] as $k) {
+                    if (!empty($content[$k]) && is_string($content[$k])) {
+                        $img = $content[$k];
+                        break;
                     }
-
-                    // direct html block
-                    if (isset($it['type']) && $it['type'] === 'html' && isset($it['content'])) {
-                        $html = (string) $it['content'];
-
-                        // extract first image src if present
-                        libxml_use_internal_errors(true);
-                        $doc = new \DOMDocument();
-                        // ensure proper encoding to avoid warnings
-                        $doc->loadHTML(mb_convert_encoding($html, 'HTML-ENTITIES', 'UTF-8'));
-                        $imgs = $doc->getElementsByTagName('img');
-                        if ($imgs->length > 0) {
-                            $src = $imgs->item(0)->getAttribute('src');
-                            // store header image on the controller for later use
-                            $this->headerImage = $src;
-                        }
-                        // extract text preview (first 200 chars)
-                        $preview = substr(trim(strip_tags($html)), 0, 200) . '...';
-                        return true; // found, stop recursion
-                    }
-
-                    // nested content (e.g., row -> content array)
-                    if (isset($it['content']) && is_array($it['content']) && count($it['content']) > 0) {
-                        if ($findHtml($it['content'])) {
-                            return true;
+                }
+                if ($img === null && !empty($content['images']) && is_array($content['images'])) {
+                    foreach ($content['images'] as $im) {
+                        $u = is_array($im) ? ($im['src'] ?? ($im['url'] ?? null)) : (is_string($im) ? $im : null);
+                        if ($u) {
+                            $img = $u;
+                            break;
                         }
                     }
                 }
-                return false;
-            };
-
-            // start search
-            if (is_array($forms) && count($forms) > 0) {
-                $findHtml($forms);
+                if ($img === null && !empty($content['body']) && is_string($content['body'])
+                    && preg_match('/<img[^>]+src=["\']([^"\']+)["\']/i', $content['body'], $m)) {
+                    $img = $m[1];
+                }
             }
-
-            // $preview will be returned below (preserving original function return type)
         }
 
-        return $preview;
+        // ---- first text ----
+        if ($text === '' && $content !== null) {
+            if (is_string($content)) {
+                $t = trim(strip_tags($content));
+                if ($t !== '') {
+                    $text = $t;
+                }
+            } elseif (is_array($content)) {
+                foreach (['body', 'html'] as $k) {
+                    if (!empty($content[$k]) && is_string($content[$k])) {
+                        $t = trim(strip_tags($content[$k]));
+                        if ($t !== '') {
+                            $text = $t;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- recurse ----
+        $children = [];
+        if (is_array($content)) {
+            if ($this->isSequentialArray($content)) {
+                $children[] = $content;
+            }
+            foreach (['children', 'columns', 'slides', 'items', 'tabs'] as $k) {
+                if (isset($content[$k])) {
+                    $children[] = $content[$k];
+                }
+            }
+        }
+        foreach (['children', 'columns', 'slides', 'items', 'tabs'] as $k) {
+            if (isset($node[$k])) {
+                $children[] = $node[$k];
+            }
+        }
+
+        foreach ($children as $child) {
+            if (!is_array($child)) {
+                continue;
+            }
+            if ($this->isSequentialArray($child)) {
+                foreach ($child as $c) {
+                    $this->scanPreviewForEmail($c, $img, $text);
+                }
+            } else {
+                $this->scanPreviewForEmail($child, $img, $text);
+            }
+        }
+    }
+
+    protected function isSequentialArray(array $a): bool
+    {
+        return count($a) > 0 && array_keys($a) === range(0, count($a) - 1);
     }
 
     public function getSubscribedData($type, $value, $subscriber = '')

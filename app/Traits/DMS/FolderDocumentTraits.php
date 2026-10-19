@@ -464,8 +464,15 @@ trait FolderDocumentTraits
             abort(404, 'File not found');
         }
 
-        $mime = $disk->mimeType($fullPath) ?: 'application/octet-stream';
         $name = basename($realName ?: $file);
+        $mime = $disk->mimeType($fullPath);
+        // finfo can report application/octet-stream (e.g. network/NAS paths).
+        // Firefox sniffs and still plays; Chrome/Edge see a non-media type and
+        // download instead. Fall back to the extension so video/audio streams.
+        if (!$mime || $mime === 'application/octet-stream') {
+            $mime = $this->mimeFromName($name, $mime ?: 'application/octet-stream');
+        }
+        $mime = $mime ?: 'application/octet-stream';
         $disposition = 'inline; filename="' . addslashes($name) . '"';
 
         try {
@@ -474,6 +481,7 @@ trait FolderDocumentTraits
                 return response()->file($absolute, [
                     'Content-Type' => $mime,
                     'Content-Disposition' => $disposition,
+                    'Accept-Ranges' => 'bytes',
                 ]);
             }
         } catch (\Throwable $e) {
@@ -492,7 +500,45 @@ trait FolderDocumentTraits
             'Content-Type' => $mime,
             'Content-Length' => $size,
             'Content-Disposition' => $disposition,
+            'Accept-Ranges' => 'bytes',
         ]);
+    }
+
+    /**
+     * Map a filename's extension to a MIME type (used when finfo returns
+     * application/octet-stream). Keeps Chrome/Edge from downloading media.
+     */
+    public function mimeFromName($name, $fallback = 'application/octet-stream')
+    {
+        $ext = strtolower(pathinfo((string) $name, PATHINFO_EXTENSION));
+        $map = [
+            'mp4' => 'video/mp4',
+            'm4v' => 'video/x-m4v',
+            'webm' => 'video/webm',
+            'ogv' => 'video/ogg',
+            'ogg' => 'video/ogg',
+            'mov' => 'video/quicktime',
+            'avi' => 'video/x-msvideo',
+            'mkv' => 'video/x-matroska',
+            'mp3' => 'audio/mpeg',
+            'wav' => 'audio/wav',
+            'm4a' => 'audio/mp4',
+            'aac' => 'audio/aac',
+            'oga' => 'audio/ogg',
+            'pdf' => 'application/pdf',
+            'png' => 'image/png',
+            'jpg' => 'image/jpeg',
+            'jpeg' => 'image/jpeg',
+            'gif' => 'image/gif',
+            'webp' => 'image/webp',
+            'bmp' => 'image/bmp',
+            'svg' => 'image/svg+xml',
+            'txt' => 'text/plain',
+            'csv' => 'text/csv',
+            'json' => 'application/json',
+        ];
+
+        return $map[$ext] ?? $fallback;
     }
 
     public function uploadFiles($author, $path, $file, $contents, $root = '')
@@ -1262,17 +1308,13 @@ trait FolderDocumentTraits
                     [
                         'ddm_id' => $value['type'] === 'files' ? $value['id'] : null,
                         'dfm_id' => $value['type'] === 'folder' ? $value['id'] : null,
-                        'ddfus_p_u_username' => $request->ddfus_p_u_username,
+                        'ddfus_p_u_username' => $valueUsers,
                         'ddfus_token' => $token,
                     ],
                     [
                         'p_u_username' => $request->header('username'),
-                        'ddm_id' => $value['type'] === 'files' ? $value['id'] : null,
-                        'dfm_id' => $value['type'] === 'folder' ? $value['id'] : null,
-                        'ddfus_p_u_username' => $valueUsers,
                         'ddfus_read' => $request->ddfus_read,
                         'ddfus_write' => $request->ddfus_write,
-                        'ddfus_token' => $token,
                     ]
                 );
             }
@@ -1423,23 +1465,61 @@ trait FolderDocumentTraits
         }
     }
 
-    public function getSharedToken($token, $sharedId = '', $users = 'all')
+    /**
+     * Resolve the identity of whoever is opening a share link, server-side.
+     *
+     * The `{users}` URL segment is NOT used for authorization: it is trivially
+     * editable, so trusting it would let anyone read another user's restricted
+     * share. Identity comes from the Sanctum bearer token (sent by the portal on
+     * authenticated calls); older header-based clients fall back to the
+     * `username` header. No identity => anonymous => public ("all") shares only.
+     */
+    protected function resolveShareRequester(Request $request)
     {
-        $data = DMSShareDet::where('ddfus_token', $token)
-            ->with('folder')
-            ->with('file')
-            ->where('ddfus_p_u_username', $users);
-
-        if (!empty($sharedId)) {
-            $data->where('id', $sharedId);
+        try {
+            $user = auth('sanctum')->user();
+            if ($user && !empty($user->username)) {
+                return $user->username;
+            }
+        } catch (\Throwable $e) {
+            // Sanctum guard unavailable/misconfigured -> fall back to header.
         }
 
-        return $data->get();
+        $header = $request->header('username');
+
+        return $header ? trim($header) : '';
     }
 
-    public function getSharedFilesFolder($token, $sharedId = '', $users = 'all')
+    public function getSharedToken(Request $request, $token, $sharedId = '', $users = 'all')
     {
-        $data = $this->getSharedToken($token, $sharedId, $users);
+        $requester = $this->resolveShareRequester($request);
+
+        $query = DMSShareDet::where('ddfus_token', $token)
+            ->with('folder')
+            ->with('file');
+
+        if (!empty($sharedId)) {
+            $query->where('id', $sharedId);
+        }
+
+        if (empty($requester)) {
+            // Anonymous visitor: only a public ("all") share is visible.
+            $query->where('ddfus_p_u_username', 'all');
+        } else {
+            // Public share OR one targeted at the resolved identity. Restricted
+            // (user/role) shares therefore only resolve once authenticated.
+            $query->where(function ($q) use ($requester) {
+                $q->where('ddfus_p_u_username', 'all')
+                    ->orWhere('ddfus_p_u_username', $requester);
+            });
+        }
+
+        return $query->get();
+    }
+
+    public function getSharedFilesFolder(Request $request, $token, $sharedId = '', $users = 'all')
+    {
+        $data = $this->getSharedToken($request, $token, $sharedId, $users);
 
         if (count($data) > 0) {
             $hasil = [];

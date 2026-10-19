@@ -90,6 +90,7 @@ class NotifController extends BaseController
             'pnm_start_date' => 'nullable|date',
             'pnm_end_date' => 'nullable|date',
             'pnm_type' => 'nullable|string',
+            'pnm_preview' => 'nullable|string',
             // 'pnm_notif_loc' => 'nullable|string'
         ]);
 
@@ -116,7 +117,8 @@ class NotifController extends BaseController
                 $request->pnm_to_users,
                 $request->pnm_title,
                 $request->pnm_message,
-                $request->pnm_link
+                $request->pnm_link,
+                $request->pnm_preview ?? ''
             );
         }
 
@@ -192,7 +194,7 @@ class NotifController extends BaseController
         }
     }
 
-    public function sendEmailNotification($to, $subject, $content, $linkPost)
+    public function sendEmailNotification($to, $subject, $content, $linkPost, $preview = '')
     {
         // 1. CARI USER DULU (Berdasarkan username/email sesuai variabel $to kamu)
         // Saya lihat di bawah kamu pakai 'username', jadi saya ikuti logic itu.
@@ -210,7 +212,9 @@ class NotifController extends BaseController
                 $content,
                 'STX-I Intranet Notification',
                 $linkPost,
-                $user
+                $user,
+                ['email', 'webpush'],
+                $preview
             ));
         } else {
             // --- SKENARIO B: User Tidak Ditemukan (Mungkin Email Eksternal) ---
@@ -220,7 +224,9 @@ class NotifController extends BaseController
                 $content,
                 'STX-I Intranet Notification',
                 $linkPost,
-                null // User null karena tidak ketemu
+                null, // User null karena tidak ketemu
+                ['email', 'webpush'],
+                $preview
             ));
         }
     }

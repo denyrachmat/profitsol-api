@@ -59,6 +59,12 @@
         <h1>Hello, {{ $to_user->det->pud_first_name }}!</h1>
         {!! $content !!}
 
+        @if(!empty($preview ?? ''))
+            <div style="margin: 16px 0; padding: 16px; background-color: #f8f9fa; border-radius: 8px; border: 1px solid #e8e8e8;">
+                {!! $preview !!}
+            </div>
+        @endif
+
         @if(isset($action))
             <br>
             <div style="text-align: center;">

@@ -14,9 +14,9 @@ class PortalEmailNotification extends Notification
 {
     use Queueable;
 
-    public $subject, $content, $fromDesc, $linkPost, $user, $sentMode;
+    public $subject, $content, $fromDesc, $linkPost, $user, $sentMode, $preview;
 
-    public function __construct($subject, $content, $fromDesc, $linkPost, $user = null, $sentMode = ['email', 'webpush'])
+    public function __construct($subject, $content, $fromDesc, $linkPost, $user = null, $sentMode = ['email', 'webpush'], $preview = '')
     {
         $this->subject = $subject;
         $this->content = $content;
@@ -24,6 +24,7 @@ class PortalEmailNotification extends Notification
         $this->linkPost = $linkPost;
         $this->user = $user;
         $this->sentMode = $sentMode;
+        $this->preview = $preview;
     }
 
     public function via(object $notifiable): array
@@ -57,7 +58,8 @@ class PortalEmailNotification extends Notification
             ->markdown('notification', [
                 'to_user' => $this->user,
                 'content' => $this->content,
-                'action' => url($this->linkPost)
+                'action' => url($this->linkPost),
+                'preview' => $this->preview
             ])
             ->from(config('mail.from.address'), $this->fromDesc);
     }
