@@ -450,42 +450,14 @@ class DocumentController extends BaseController
 
         $root = empty($getData['folder']) ? $getData['dfm_root_mstr'] : $getData['folder']['dfm_root_mstr'];
         $path = !empty($getData['folder']) ? $this->pathCreator($getData['folder']) : '';
-        $fileName = $getData['ddm_doc_name'];
 
-        [$disk, $fullPath] = $this->getFilePath($getData['p_u_username'], $path, $fileName, $root);
-
-        if (!$disk->exists($fullPath)) {
-            abort(404, 'File not found');
-        }
-
-        $mime = $disk->mimeType($fullPath) ?: 'application/octet-stream';
-        $disposition = 'inline; filename="' . addslashes(basename($getData['ddm_doc_real_name'])) . '"';
-
-        try {
-            $absolute = $disk->path($fullPath);
-            if (is_file($absolute)) {
-                return response()->file($absolute, [
-                    'Content-Type' => $mime,
-                    'Content-Disposition' => $disposition,
-                ]);
-            }
-        } catch (\Throwable $e) {
-            // Non-local driver (S3/FTP): path() unsupported -> fall through.
-        }
-
-        $stream = $disk->readStream($fullPath);
-        $size = $disk->size($fullPath);
-
-        return response()->stream(function () use ($stream) {
-            if (is_resource($stream)) {
-                fpassthru($stream);
-                fclose($stream);
-            }
-        }, 200, [
-            'Content-Type' => $mime,
-            'Content-Length' => $size,
-            'Content-Disposition' => $disposition,
-        ]);
+        return $this->fileStreamResponse(
+            $getData['p_u_username'],
+            $path,
+            $getData['ddm_doc_name'],
+            $root,
+            $getData['ddm_doc_real_name']
+        );
     }
 
     public function sourceOnly($id)

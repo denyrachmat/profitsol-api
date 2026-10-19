@@ -448,6 +448,53 @@ trait FolderDocumentTraits
         return [$disk, $fullPath];
     }
 
+    /**
+     * Build a Response that streams a document's raw bytes WITHOUT loading it
+     * into PHP memory. Uses a BinaryFileResponse (HTTP Range / 206 support) for
+     * local disks so video/audio can play & seek in the browser, and falls back
+     * to a plain stream for remote disks (S3/FTP).
+     *
+     * @return \Symfony\Component\HttpFoundation\Response
+     */
+    public function fileStreamResponse($author, $path, $file, $root = '', $realName = null)
+    {
+        [$disk, $fullPath] = $this->getFilePath($author, $path, $file, $root);
+
+        if (!$disk->exists($fullPath)) {
+            abort(404, 'File not found');
+        }
+
+        $mime = $disk->mimeType($fullPath) ?: 'application/octet-stream';
+        $name = basename($realName ?: $file);
+        $disposition = 'inline; filename="' . addslashes($name) . '"';
+
+        try {
+            $absolute = $disk->path($fullPath);
+            if (is_file($absolute)) {
+                return response()->file($absolute, [
+                    'Content-Type' => $mime,
+                    'Content-Disposition' => $disposition,
+                ]);
+            }
+        } catch (\Throwable $e) {
+            // Non-local driver (S3/FTP): path() unsupported -> fall through.
+        }
+
+        $stream = $disk->readStream($fullPath);
+        $size = $disk->size($fullPath);
+
+        return response()->stream(function () use ($stream) {
+            if (is_resource($stream)) {
+                fpassthru($stream);
+                fclose($stream);
+            }
+        }, 200, [
+            'Content-Type' => $mime,
+            'Content-Length' => $size,
+            'Content-Disposition' => $disposition,
+        ]);
+    }
+
     public function uploadFiles($author, $path, $file, $contents, $root = '')
     {
         // logger('disk', [$this->getAliasFolderbyAuthor($author, 'root', $root)]);
@@ -1394,50 +1441,51 @@ trait FolderDocumentTraits
     {
         $data = $this->getSharedToken($token, $sharedId, $users);
 
-        // return $data;
-
         if (count($data) > 0) {
             $hasil = [];
+            // base64_encode-ing a big file blows PHP's memory_limit (videos!).
+            // Only inline small files; hand big ones a stream path instead.
+            $inlineMax = (int) env('DMS_INLINE_MAX_BYTES', 8 * 1024 * 1024);
+            $single = null;
 
             foreach ($data as $key => $value) {
                 if (!empty($value->file)) {
                     $getData = DMSDocMstr::where('id', $value->file->id)->with('folder.parentFolders')->with('shared')->first()->toArray();
 
-                    // return $getData;
-                    $files = $this->openFiles(
-                        $getData['p_u_username'],
-                        !empty($getData['folder']) ? $this->pathCreator($getData['folder']) : '',
-                        $this->getAliasFolderbyAuthor($getData['p_u_username'], 'source') == 1
+                    $root = empty($getData['folder']) ? $getData['dfm_root_mstr'] : $getData['folder']['dfm_root_mstr'];
+                    $path = !empty($getData['folder']) ? $this->pathCreator($getData['folder']) : '';
+                    $fileName = $this->getAliasFolderbyAuthor($getData['p_u_username'], 'source') == 1
                         ? $getData['ddm_doc_real_name']
-                        : $getData['ddm_doc_name'],
-                        empty($getData['folder']) ? $getData['dfm_root_mstr'] : $getData['folder']['dfm_root_mstr']
-                    );
+                        : $getData['ddm_doc_name'];
+
+                    // Resolve WITHOUT reading the file into memory.
+                    [$disk, $fullPath] = $this->getFilePath($getData['p_u_username'], $path, $fileName, $root);
+
+                    if (!$disk->exists($fullPath)) {
+                        continue;
+                    }
+
+                    $mime = $disk->mimeType($fullPath) ?: 'application/octet-stream';
+                    $size = (int) $disk->size($fullPath);
 
                     $hasil[] = [
                         'data' => $getData,
-                        'base64Files' => base64_encode($files['file']),
-                        'mime' => $files['mime'],
-                        'ext' => $files['ext'],
+                        'base64Files' => $size <= $inlineMax ? 'data:' . $mime . ';base64,' . base64_encode($disk->get($fullPath)) : null,
+                        'mime' => $mime,
+                        'ext' => pathinfo($fileName, PATHINFO_EXTENSION),
                         'filename' => $getData['ddm_doc_real_name'],
-                        'test' => $files
+                        'size' => $size,
+                        'streamPath' => "dms/documents/{$getData['id']}/stream",
                     ];
+
+                    $single = [$getData['p_u_username'], $path, $fileName, $root, $getData['ddm_doc_real_name']];
                 }
             }
 
-            if (count($data) === 1) {
-                $contents = base64_decode($hasil[0]['base64Files']);
-
-                $path = public_path($hasil[0]['filename']);
-                //store file temporarily
-                file_put_contents($path, $contents);
-
-                //download file and delete it
-                return response()->stream(function () use ($contents) {
-                    echo $contents;
-                }, 200, [
-                    'Content-Type' => $hasil[0]['mime'],
-                    'Content-Disposition' => 'inline; filename="' . $hasil[0]['filename'] . '"',
-                ]);
+            if (count($data) === 1 && $single !== null) {
+                // A single shared file: stream its raw bytes straight to the
+                // browser (with Range support) instead of base64 decode/echo.
+                return $this->fileStreamResponse($single[0], $single[1], $single[2], $single[3], $single[4]);
             }
 
             return $hasil;
