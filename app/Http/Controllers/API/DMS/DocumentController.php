@@ -613,11 +613,16 @@ class DocumentController extends BaseController
             return;
         }
 
-        [$srcPath, $isTempSrc] = $this->localCopyPath($disk, $fullPath);
+        $srcPath = null;
+        $isTempSrc = false;
         $tmpOut = sys_get_temp_dir() . DIRECTORY_SEPARATOR . uniqid('dms_out_', true) . '.mp4';
         $failed = false;
 
         try {
+            // Fetch/mount the source inside the try so a copy failure still
+            // clears the lock and marks the rendition failed.
+            [$srcPath, $isTempSrc] = $this->localCopyPath($disk, $fullPath);
+
             $srcHeight = $this->probeVideoHeight($srcPath);
             if ($srcHeight <= 0) {
                 logger('generateVideoRendition: unreadable video', ['doc' => $id, 'label' => $label]);
@@ -641,14 +646,26 @@ class DocumentController extends BaseController
             }
 
             $stream = fopen($tmpOut, 'rb');
-            $disk->writeStream($rendition, $stream);
+            $written = @$disk->writeStream($rendition, $stream);
             if (is_resource($stream)) {
                 fclose($stream);
+            }
+            if ($written === false || !$disk->exists($rendition)) {
+                logger('generateVideoRendition: write failed', ['doc' => $id, 'label' => $label]);
+                try {
+                    $disk->delete($rendition);
+                } catch (\Throwable $e) {
+                }
+                $failed = true;
+                return;
             }
             try {
                 $disk->delete($failedMarker);
             } catch (\Throwable $e) {
             }
+        } catch (\Throwable $e) {
+            logger('generateVideoRendition: exception', ['doc' => $id, 'label' => $label, 'error' => $e->getMessage()]);
+            $failed = true;
         } finally {
             if ($failed) {
                 // Remember the failure so prepare() stops re-queuing this
@@ -658,7 +675,7 @@ class DocumentController extends BaseController
                 } catch (\Throwable $e) {
                 }
             }
-            if ($isTempSrc && is_file($srcPath)) {
+            if ($isTempSrc && $srcPath && is_file($srcPath)) {
                 @unlink($srcPath);
             }
             if (is_file($tmpOut)) {
