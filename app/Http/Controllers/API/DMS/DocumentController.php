@@ -498,11 +498,20 @@ class DocumentController extends BaseController
             foreach ($this->videoRenditionTargets() as $label => $height) {
                 $rendition = $this->renditionPath($fullPath, $label);
                 $ready = $disk->exists($rendition);
+
+                // ".na" = source is already at/below this height (nothing to make);
+                // don't offer it. ".failed" = encode failed; offered as unavailable.
+                if (!$ready && $disk->exists($rendition . '.na')) {
+                    continue;
+                }
+
+                $failed = !$ready && $disk->exists($rendition . '.failed');
                 $list[] = [
                     'label' => $label,
                     'height' => $height,
                     'ready' => $ready,
-                    'processing' => !$ready && $this->isRenditionProcessing($disk, $rendition),
+                    'failed' => $failed,
+                    'processing' => !$ready && !$failed && $this->isRenditionProcessing($disk, $rendition),
                 ];
             }
         }
@@ -517,7 +526,7 @@ class DocumentController extends BaseController
      * Kick off background transcoding of every missing rendition (idempotent:
      * a per-rendition lock keeps concurrent viewers from queuing duplicates).
      */
-    public function prepareRenditions($id)
+    public function prepareRenditions(Request $request, $id)
     {
         $getData = DMSDocMstr::where('id', $id)->with('folder.parentFolders')->first();
         if (!$getData) {
@@ -529,12 +538,35 @@ class DocumentController extends BaseController
         $path = !empty($getData['folder']) ? $this->pathCreator($getData['folder']) : '';
         $realName = $getData['ddm_doc_real_name'] ?: $getData['ddm_doc_name'];
 
+        // "?force=1" clears failed markers and retries (manual recovery action).
+        $force = $request->boolean('force');
+
         if ($this->isVideoName($realName)) {
             [$disk, $fullPath] = $this->getFilePath($getData['p_u_username'], $path, $getData['ddm_doc_name'], $root);
 
-            foreach ($this->videoRenditionTargets() as $label => $height) {
+            // Smallest-first: a low-bandwidth option becomes usable soonest
+            // while the heavier encodes are still running.
+            $targets = $this->videoRenditionTargets();
+            asort($targets);
+
+            foreach ($targets as $label => $height) {
                 $rendition = $this->renditionPath($fullPath, $label);
-                if ($disk->exists($rendition) || $this->isRenditionProcessing($disk, $rendition)) {
+
+                if ($disk->exists($rendition) || $disk->exists($rendition . '.na')) {
+                    continue; // already made, or not applicable
+                }
+
+                if ($disk->exists($rendition . '.failed')) {
+                    if (!$force) {
+                        continue; // known-bad; don't re-queue on every view
+                    }
+                    try {
+                        $disk->delete($rendition . '.failed');
+                    } catch (\Throwable $e) {
+                    }
+                }
+
+                if ($this->isRenditionProcessing($disk, $rendition)) {
                     continue;
                 }
 
@@ -570,6 +602,8 @@ class DocumentController extends BaseController
         [$disk, $fullPath] = $this->getFilePath($getData['p_u_username'], $path, $getData['ddm_doc_name'], $root);
         $rendition = $this->renditionPath($fullPath, $label);
         $lock = $rendition . '.lock';
+        $failedMarker = $rendition . '.failed';
+        $naMarker = $rendition . '.na';
 
         if ($disk->exists($rendition)) {
             try {
@@ -581,20 +615,28 @@ class DocumentController extends BaseController
 
         [$srcPath, $isTempSrc] = $this->localCopyPath($disk, $fullPath);
         $tmpOut = sys_get_temp_dir() . DIRECTORY_SEPARATOR . uniqid('dms_out_', true) . '.mp4';
+        $failed = false;
 
         try {
             $srcHeight = $this->probeVideoHeight($srcPath);
             if ($srcHeight <= 0) {
                 logger('generateVideoRendition: unreadable video', ['doc' => $id, 'label' => $label]);
+                $failed = true;
                 return;
             }
             if ($srcHeight <= (int) $height) {
-                // Never upscale: the original is already at (or below) this quality.
+                // Never upscale: the original is already at (or below) this
+                // quality, so this rendition is not applicable.
+                try {
+                    $disk->put($naMarker, (string) time());
+                } catch (\Throwable $e) {
+                }
                 return;
             }
 
             if (!$this->runFfmpeg($srcPath, $tmpOut, (int) $height) || !is_file($tmpOut) || filesize($tmpOut) === 0) {
                 logger('generateVideoRendition: encode failed', ['doc' => $id, 'label' => $label]);
+                $failed = true;
                 return;
             }
 
@@ -603,7 +645,19 @@ class DocumentController extends BaseController
             if (is_resource($stream)) {
                 fclose($stream);
             }
+            try {
+                $disk->delete($failedMarker);
+            } catch (\Throwable $e) {
+            }
         } finally {
+            if ($failed) {
+                // Remember the failure so prepare() stops re-queuing this
+                // rendition on every view (recoverable with ?force=1).
+                try {
+                    $disk->put($failedMarker, (string) time());
+                } catch (\Throwable $e) {
+                }
+            }
             if ($isTempSrc && is_file($srcPath)) {
                 @unlink($srcPath);
             }
