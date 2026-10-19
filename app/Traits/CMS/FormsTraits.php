@@ -130,8 +130,14 @@ trait FormsTraits
                 'connectedMRS' => $this->getConnectedMRS((string) $value['id']),
                 'created_at' => $value['created_at'],
                 'tags' => $value['tags'] ?? [],
-                'url' => $value['url'] ?? '',
                 'hashtags' => $value['hashtags'] ?? [],
+                // Feed metadata for a page-as-post (flag 2). Must survive this
+                // rebuild: publishPost() reads feedCategories to match category
+                // subscribers, so dropping it here silences page notifications.
+                'feedInclude' => $value['feedInclude'] ?? false,
+                'feedCategories' => $value['feedCategories'] ?? [],
+                'feedPublishDate' => $value['feedPublishDate'] ?? '',
+                'url' => $value['url'] ?? '',
                 'p_u_username' => $value['p_u_username'] ?? '',
                 'subscription' => $value['subscription'] ?? [],
                 'publish_list' => $value['publish_list'] ?? []
