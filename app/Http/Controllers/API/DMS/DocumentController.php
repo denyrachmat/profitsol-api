@@ -402,7 +402,7 @@ class DocumentController extends BaseController
             abort(404, 'File not found');
         }
 
-        $mime = $disk->mimeType($fullPath);
+        $mime = $this->resolveMimeByName($getData['ddm_doc_real_name'] ?: $fileName, $disk->mimeType($fullPath));
         $ext = pathinfo($fileName, PATHINFO_EXTENSION);
         $size = (int) $disk->size($fullPath);
 

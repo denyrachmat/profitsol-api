@@ -404,7 +404,7 @@ trait FolderDocumentTraits
         }
 
         $files = $disk->get($fullPath);
-        $mime = $disk->mimeType($fullPath);
+        $mime = $this->resolveMimeByName($file, $disk->mimeType($fullPath));
         $ext = pathinfo($file, PATHINFO_EXTENSION);
 
         $sharePointData = $this->getDataGencode('DMS_SHAREPOINT_SHARED', [
@@ -465,14 +465,11 @@ trait FolderDocumentTraits
         }
 
         $name = basename($realName ?: $file);
-        $mime = $disk->mimeType($fullPath);
-        // finfo can report application/octet-stream (e.g. network/NAS paths).
-        // Firefox sniffs and still plays; Chrome/Edge see a non-media type and
-        // download instead. Fall back to the extension so video/audio streams.
-        if (!$mime || $mime === 'application/octet-stream') {
-            $mime = $this->mimeFromName($name, $mime ?: 'application/octet-stream');
-        }
-        $mime = $mime ?: 'application/octet-stream';
+        // Prefer the extension for known types. finfo frequently labels media by
+        // container (it reports video/quicktime for a real .mp4), and Chrome/Edge
+        // refuse to play those inline -> they download instead of streaming,
+        // while Firefox is lenient. Only unknown extensions fall back to finfo.
+        $mime = $this->resolveMimeByName($name, $disk->mimeType($fullPath));
         $disposition = 'inline; filename="' . addslashes($name) . '"';
 
         try {
@@ -513,7 +510,7 @@ trait FolderDocumentTraits
         $ext = strtolower(pathinfo((string) $name, PATHINFO_EXTENSION));
         $map = [
             'mp4' => 'video/mp4',
-            'm4v' => 'video/x-m4v',
+            'm4v' => 'video/mp4',
             'webm' => 'video/webm',
             'ogv' => 'video/ogg',
             'ogg' => 'video/ogg',
@@ -539,6 +536,25 @@ trait FolderDocumentTraits
         ];
 
         return $map[$ext] ?? $fallback;
+    }
+
+    /**
+     * Pick the MIME type to serve a file with: the extension wins when it is a
+     * known type, otherwise fall back to the detected (finfo) type.
+     *
+     * finfo reports media by container, not what the browser can play -- e.g.
+     * it labels a real .mp4 as video/quicktime, which Chrome/Edge refuse to
+     * play inline and download instead. Trusting the extension fixes that.
+     */
+    public function resolveMimeByName($name, $detected = null)
+    {
+        $extMime = $this->mimeFromName($name, null);
+
+        if ($extMime !== null) {
+            return $extMime;
+        }
+
+        return $detected ?: 'application/octet-stream';
     }
 
     public function uploadFiles($author, $path, $file, $contents, $root = '')
@@ -1545,7 +1561,7 @@ trait FolderDocumentTraits
                         continue;
                     }
 
-                    $mime = $disk->mimeType($fullPath) ?: 'application/octet-stream';
+                    $mime = $this->resolveMimeByName($getData['ddm_doc_real_name'] ?: $fileName, $disk->mimeType($fullPath) ?: 'application/octet-stream');
                     $size = (int) $disk->size($fullPath);
 
                     $hasil[] = [
