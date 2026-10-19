@@ -425,6 +425,29 @@ trait FolderDocumentTraits
         ];
     }
 
+    /**
+     * Resolve the disk + full path of a document WITHOUT reading it into memory.
+     * (openFiles() does $disk->get(), which is fatal for big files/videos.)
+     * Returns [$disk, $fullPath].
+     */
+    public function getFilePath($author, $path, $file, $root = '')
+    {
+        $disk = $this->getDiskAlias($author, $root);
+        $base = trim($this->getAliasFolderbyAuthor($author), '/');
+
+        $fullPath = $path === ''
+            ? "$base/$file"
+            : "$base/" . trim($path, '/') . "/$file";
+
+        if (!$disk->exists($fullPath)) {
+            $fullPath = $path === ''
+                ? "$file"
+                : trim($path, '/') . "/$file";
+        }
+
+        return [$disk, $fullPath];
+    }
+
     public function uploadFiles($author, $path, $file, $contents, $root = '')
     {
         // logger('disk', [$this->getAliasFolderbyAuthor($author, 'root', $root)]);

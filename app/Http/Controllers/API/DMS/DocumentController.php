@@ -391,42 +391,101 @@ class DocumentController extends BaseController
     {
         $getData = DMSDocMstr::where('id', $id)->with('folder.parentFolders')->with('shared')->first()->toArray();
 
-        // return empty($getData['folder']) ? $getData['dfm_root_mstr'] : $getData['folder']['dfm_root_mstr'];
-        // return $this->getAliasFolderbyAuthor($getData['p_u_username'], 'source', $getData['dfm_root_mstr']);
-        // $files = $this->openFiles(
-        //     $getData['p_u_username'],
-        //     !empty($getData['folder']) ? $this->pathCreator($getData['folder']) : '',
-        //     $this->getAliasFolderbyAuthor($getData['p_u_username'], 'source', $getData['dfm_root_mstr']) == 1
-        //     ? $getData['ddm_doc_real_name']
-        //     : $getData['ddm_doc_name'],
-        //     empty($getData['folder']) ? $getData['dfm_root_mstr'] : $getData['folder']['dfm_root_mstr'],
-        //     $getData['id']
-        // );
+        $root = empty($getData['folder']) ? $getData['dfm_root_mstr'] : $getData['folder']['dfm_root_mstr'];
+        $path = !empty($getData['folder']) ? $this->pathCreator($getData['folder']) : '';
+        $fileName = $getData['ddm_doc_name'];
 
-        $files = $this->openFiles(
-            $getData['p_u_username'],
-            !empty($getData['folder']) ? $this->pathCreator($getData['folder']) : '',
-            $getData['ddm_doc_name'],
-            empty($getData['folder']) ? $getData['dfm_root_mstr'] : $getData['folder']['dfm_root_mstr'],
-            $getData['id']
-        );
+        // Resolve the path WITHOUT reading the file (openFiles() does $disk->get()).
+        [$disk, $fullPath] = $this->getFilePath($getData['p_u_username'], $path, $fileName, $root);
 
-        // return $files;
+        if (!$disk->exists($fullPath)) {
+            abort(404, 'File not found');
+        }
+
+        $mime = $disk->mimeType($fullPath);
+        $ext = pathinfo($fileName, PATHINFO_EXTENSION);
+        $size = (int) $disk->size($fullPath);
+
+        // Large files (videos, ...) must NOT be base64-encoded into the JSON
+        // response: base64_encode($disk->get()) blows past PHP's memory_limit.
+        // Hand those back as a stream path the browser can range-request.
+        $inlineMax = (int) env('DMS_INLINE_MAX_BYTES', 8 * 1024 * 1024);
 
         $hasil = [
             'data' => $getData,
-            'base64Files' => 'data:' . $files['mime'] . ';base64,' . base64_encode($files['file']),
-            'mime' => $files['mime'],
-            'ext' => $files['ext'],
+            'mime' => $mime,
+            'ext' => $ext,
             'filename' => $getData['ddm_doc_real_name'],
+            'size' => $size,
+            'streamPath' => "dms/documents/{$id}/stream",
+            'base64Files' => null,
         ];
 
-        // return $files;
+        if ($size <= $inlineMax) {
+            $hasil['base64Files'] = 'data:' . $mime . ';base64,' . base64_encode($disk->get($fullPath));
+        }
+
         if ($fileOnly) {
             return $hasil;
         }
 
         return $this->handleResponse($hasil, 'Data Found !!');
+    }
+
+    /**
+     * Stream a document's raw bytes. Uses a BinaryFileResponse (with HTTP Range
+     * / 206 support) when the DMS root is a local disk, so video/audio can be
+     * played and seeked in the browser -- without loading the file into PHP
+     * memory. Falls back to a plain stream for remote disks (S3/FTP).
+     *
+     * @return \Symfony\Component\HttpFoundation\Response
+     */
+    public function stream($id)
+    {
+        $getData = DMSDocMstr::where('id', $id)->with('folder.parentFolders')->first();
+        if (!$getData) {
+            abort(404, 'File not found');
+        }
+        $getData = $getData->toArray();
+
+        $root = empty($getData['folder']) ? $getData['dfm_root_mstr'] : $getData['folder']['dfm_root_mstr'];
+        $path = !empty($getData['folder']) ? $this->pathCreator($getData['folder']) : '';
+        $fileName = $getData['ddm_doc_name'];
+
+        [$disk, $fullPath] = $this->getFilePath($getData['p_u_username'], $path, $fileName, $root);
+
+        if (!$disk->exists($fullPath)) {
+            abort(404, 'File not found');
+        }
+
+        $mime = $disk->mimeType($fullPath) ?: 'application/octet-stream';
+        $disposition = 'inline; filename="' . addslashes(basename($getData['ddm_doc_real_name'])) . '"';
+
+        try {
+            $absolute = $disk->path($fullPath);
+            if (is_file($absolute)) {
+                return response()->file($absolute, [
+                    'Content-Type' => $mime,
+                    'Content-Disposition' => $disposition,
+                ]);
+            }
+        } catch (\Throwable $e) {
+            // Non-local driver (S3/FTP): path() unsupported -> fall through.
+        }
+
+        $stream = $disk->readStream($fullPath);
+        $size = $disk->size($fullPath);
+
+        return response()->stream(function () use ($stream) {
+            if (is_resource($stream)) {
+                fpassthru($stream);
+                fclose($stream);
+            }
+        }, 200, [
+            'Content-Type' => $mime,
+            'Content-Length' => $size,
+            'Content-Disposition' => $disposition,
+        ]);
     }
 
     public function sourceOnly($id)
