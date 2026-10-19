@@ -250,6 +250,138 @@ class DocumentController extends BaseController
     }
 
     /**
+     * Receive ONE chunk of a large (chunked) upload.
+     *
+     * The browser splits a big file (e.g. a DMS video) into slices below the
+     * Cloudflare request-body cap and posts them one by one. Chunks are written
+     * to a temp dir; when the last one arrives they are streamed, in order, into
+     * a single file on the DMS disk and the document row is created -- so the
+     * size limit is per-chunk, not per-file.
+     *
+     * @return \Illuminate\Http\JsonResponse
+     */
+    public function storeChunk(Request $req)
+    {
+        $req->validate([
+            'upload_id' => 'required|string|max:64',
+            'chunk_index' => 'required|integer|min:0',
+            'total_chunks' => 'required|integer|min:1|max:10000',
+            'fileName' => 'required|string',
+            'chunk' => 'required|file',
+        ]);
+
+        if (!$req->hasFile('chunk')) {
+            return $this->handleError('No chunk provided for upload.');
+        }
+
+        $uploadId = preg_replace('/[^A-Za-z0-9_\-]/', '', (string) $req->upload_id);
+        if ($uploadId === '') {
+            return $this->handleError('Invalid upload id.');
+        }
+
+        $index = (int) $req->chunk_index;
+        $total = (int) $req->total_chunks;
+
+        $author = $this->getAliasFolderbyAuthor($req->header('username'), 'user');
+
+        $tmpDir = storage_path('app/chunks/' . $uploadId);
+        if (!is_dir($tmpDir) && !mkdir($tmpDir, 0775, true) && !is_dir($tmpDir)) {
+            return $this->handleError('Could not prepare the upload temp directory.');
+        }
+
+        try {
+            $req->file('chunk')->move($tmpDir, $index . '.part');
+        } catch (\Throwable $e) {
+            logger('storeChunk move failed', [
+                'upload_id' => $uploadId,
+                'index' => $index,
+                'error' => $e->getMessage(),
+            ]);
+            return $this->handleError('Failed to store chunk.');
+        }
+
+        $received = count(glob($tmpDir . '/[0-9]*.part'));
+
+        // Not everything is in yet -> acknowledge and wait for the rest.
+        if ($received < $total) {
+            return $this->handleResponse(
+                ['received' => $index, 'chunks' => $received, 'total' => $total, 'done' => false],
+                'Chunk received'
+            );
+        }
+
+        // ---- All chunks present: assemble and persist ----
+        $value = basename((string) $req->fileName);
+
+        $dfmId = $req->dfm_id;
+        if ($dfmId === '' || $dfmId === '0' || $dfmId === 0 || $dfmId === 'null' || $dfmId === null) {
+            $dfmId = null;
+        }
+
+        $dataFolder = !empty($dfmId)
+            ? DMSFolderMstr::where('id', $dfmId)->with('parentFolders')->first()
+            : null;
+        $folderPath = !empty($dataFolder) ? $this->pathCreator($dataFolder->toArray()) : '';
+
+        $finalTmp = $tmpDir . '/__final.part';
+        $out = fopen($finalTmp, 'wb');
+        if ($out === false) {
+            return $this->handleError('Could not assemble the uploaded file.');
+        }
+
+        for ($i = 0; $i < $total; $i++) {
+            $part = $tmpDir . '/' . $i . '.part';
+            if (!is_file($part)) {
+                fclose($out);
+                return $this->handleError('Missing chunk ' . $i . ' of ' . $total . '.');
+            }
+
+            $in = fopen($part, 'rb');
+            stream_copy_to_stream($in, $out);
+            fclose($in);
+            @unlink($part);
+        }
+        fclose($out);
+
+        $size = filesize($finalTmp);
+
+        $disk = $this->getDiskAlias($author, $req->dfm_root_mstr);
+        $dir = $this->getAliasFolderbyAuthor($author) . '/' . $folderPath;
+
+        $stream = fopen($finalTmp, 'rb');
+        $stored = false;
+        try {
+            $stored = $disk->writeStream($dir . '/' . $value, $stream);
+        } catch (\Throwable $e) {
+            logger('storeChunk writeStream failed', [
+                'file' => $value,
+                'error' => $e->getMessage(),
+            ]);
+        }
+        if (is_resource($stream)) {
+            fclose($stream);
+        }
+        @unlink($finalTmp);
+        @rmdir($tmpDir);
+
+        if ($stored === false) {
+            return $this->handleError('Failed to write the assembled file to storage.');
+        }
+
+        $doc = DMSDocMstr::create([
+            'p_u_username' => $author,
+            'dfm_id' => $dfmId,
+            'ddm_doc_name' => $value,
+            'ddm_doc_real_name' => $value,
+            'ddm_doc_size' => $size,
+            'ddm_doc_flag' => $req->ddm_doc_flag,
+            'dfm_root_mstr' => $req->dfm_root_mstr,
+        ]);
+
+        return $this->handleResponse([$doc], 'Store successfull !');
+    }
+
+    /**
      * Display the specified resource.
      *
      * @param  int  $id
