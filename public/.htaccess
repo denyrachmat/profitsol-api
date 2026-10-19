@@ -31,3 +31,35 @@
         Header set Access-Control-Allow-Origin "*"
     </FilesMatch>
 </IfModule>
+
+# --- Large uploads (DMS videos, CMS base64 pages) --------------------------
+# A 413 "Content Too Large" is the web server rejecting the body, not PHP.
+# LimitRequestBody needs AllowOverride to include "Limit" (or "All"); Laravel
+# already requires FileInfo/Options. If the whole site starts returning
+# 500 "not allowed here", move this line into the Apache vhost/global config.
+LimitRequestBody 536870912
+
+# PHP limits for Apache + mod_php. Under PHP-FPM these php_value directives
+# 500 the request, so they are guarded by IfModule. For PHP-FPM use
+# public/.user.ini instead (it is read there).
+<IfModule mod_php.c>
+    php_value upload_max_filesize 512M
+    php_value post_max_size 512M
+    php_value memory_limit 256M
+    php_value max_execution_time 300
+    php_value max_input_time 300
+</IfModule>
+<IfModule mod_php7.c>
+    php_value upload_max_filesize 512M
+    php_value post_max_size 512M
+    php_value memory_limit 256M
+    php_value max_execution_time 300
+    php_value max_input_time 300
+</IfModule>
+<IfModule mod_php8.c>
+    php_value upload_max_filesize 512M
+    php_value post_max_size 512M
+    php_value memory_limit 256M
+    php_value max_execution_time 300
+    php_value max_input_time 300
+</IfModule>
