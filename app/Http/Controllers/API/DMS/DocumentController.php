@@ -544,7 +544,8 @@ class DocumentController extends BaseController
                     continue;
                 }
 
-                \App\Jobs\DMS\GenerateVideoRendition::dispatch($id, $label, $height);
+                \App\Jobs\DMS\GenerateVideoRendition::dispatch($id, $label, $height)
+                    ->onQueue(config('dms.rendition_queue', 'renditions'));
             }
         }
 

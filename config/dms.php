@@ -17,4 +17,16 @@ return [
 
     'ffprobe' => env('FFPROBE_PATH', 'ffprobe'),
 
+    /*
+    |--------------------------------------------------------------------------
+    | Dedicated queue for video renditions
+    |--------------------------------------------------------------------------
+    |
+    | Transcoding is long-running (minutes), so it gets its own queue and its
+    | own worker instead of blocking the default queue (notifications, etc.).
+    |
+    */
+
+    'rendition_queue' => env('DMS_RENDITION_QUEUE', 'renditions'),
+
 ];
