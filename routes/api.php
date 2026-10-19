@@ -192,6 +192,8 @@ Route::group(['prefix' => 'ams'], function () {
 Route::group(['prefix' => 'dms'], function () {
     Route::post('documents/chunk', [DocumentController::class, 'storeChunk']);
     Route::get('documents/{id}/stream', [DocumentController::class, 'stream']);
+    Route::get('documents/{id}/renditions', [DocumentController::class, 'renditions']);
+    Route::post('documents/{id}/renditions/prepare', [DocumentController::class, 'prepareRenditions']);
     Route::resource('documents', DocumentController::class);
     Route::get('documents/getSourceOnly/{id}', [DocumentController::class, 'sourceOnly']);
 

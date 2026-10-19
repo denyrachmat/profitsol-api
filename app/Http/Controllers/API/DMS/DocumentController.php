@@ -440,7 +440,7 @@ class DocumentController extends BaseController
      *
      * @return \Symfony\Component\HttpFoundation\Response
      */
-    public function stream($id)
+    public function stream(Request $request, $id)
     {
         $getData = DMSDocMstr::where('id', $id)->with('folder.parentFolders')->first();
         if (!$getData) {
@@ -451,13 +451,169 @@ class DocumentController extends BaseController
         $root = empty($getData['folder']) ? $getData['dfm_root_mstr'] : $getData['folder']['dfm_root_mstr'];
         $path = !empty($getData['folder']) ? $this->pathCreator($getData['folder']) : '';
 
+        $file = $getData['ddm_doc_name'];
+        $realName = $getData['ddm_doc_real_name'];
+
+        // Optional rendition ("?r=720p"): serve the pre-encoded lower-quality
+        // file when it exists, otherwise fall back to the original.
+        $label = $request->query('r');
+        if ($label && array_key_exists($label, $this->videoRenditionTargets())) {
+            [$disk, $fullPath] = $this->getFilePath($getData['p_u_username'], $path, $file, $root);
+            $rendition = $this->renditionPath($fullPath, $label);
+            if ($disk->exists($rendition)) {
+                $file = basename($rendition);
+                $realName = $this->renditionRealName($getData['ddm_doc_real_name'] ?: $getData['ddm_doc_name'], $label);
+            }
+        }
+
         return $this->fileStreamResponse(
             $getData['p_u_username'],
             $path,
-            $getData['ddm_doc_name'],
+            $file,
             $root,
-            $getData['ddm_doc_real_name']
+            $realName
         );
+    }
+
+    /**
+     * List the video quality renditions of a document and whether each is ready.
+     */
+    public function renditions($id)
+    {
+        $getData = DMSDocMstr::where('id', $id)->with('folder.parentFolders')->first();
+        if (!$getData) {
+            abort(404, 'File not found');
+        }
+        $getData = $getData->toArray();
+
+        $root = empty($getData['folder']) ? $getData['dfm_root_mstr'] : $getData['folder']['dfm_root_mstr'];
+        $path = !empty($getData['folder']) ? $this->pathCreator($getData['folder']) : '';
+        $realName = $getData['ddm_doc_real_name'] ?: $getData['ddm_doc_name'];
+
+        $isVideo = $this->isVideoName($realName);
+        $list = [];
+
+        if ($isVideo) {
+            [$disk, $fullPath] = $this->getFilePath($getData['p_u_username'], $path, $getData['ddm_doc_name'], $root);
+            foreach ($this->videoRenditionTargets() as $label => $height) {
+                $rendition = $this->renditionPath($fullPath, $label);
+                $ready = $disk->exists($rendition);
+                $list[] = [
+                    'label' => $label,
+                    'height' => $height,
+                    'ready' => $ready,
+                    'processing' => !$ready && $this->isRenditionProcessing($disk, $rendition),
+                ];
+            }
+        }
+
+        return $this->handleResponse([
+            'is_video' => $isVideo,
+            'renditions' => $list,
+        ], 'Renditions');
+    }
+
+    /**
+     * Kick off background transcoding of every missing rendition (idempotent:
+     * a per-rendition lock keeps concurrent viewers from queuing duplicates).
+     */
+    public function prepareRenditions($id)
+    {
+        $getData = DMSDocMstr::where('id', $id)->with('folder.parentFolders')->first();
+        if (!$getData) {
+            abort(404, 'File not found');
+        }
+        $getData = $getData->toArray();
+
+        $root = empty($getData['folder']) ? $getData['dfm_root_mstr'] : $getData['folder']['dfm_root_mstr'];
+        $path = !empty($getData['folder']) ? $this->pathCreator($getData['folder']) : '';
+        $realName = $getData['ddm_doc_real_name'] ?: $getData['ddm_doc_name'];
+
+        if ($this->isVideoName($realName)) {
+            [$disk, $fullPath] = $this->getFilePath($getData['p_u_username'], $path, $getData['ddm_doc_name'], $root);
+
+            foreach ($this->videoRenditionTargets() as $label => $height) {
+                $rendition = $this->renditionPath($fullPath, $label);
+                if ($disk->exists($rendition) || $this->isRenditionProcessing($disk, $rendition)) {
+                    continue;
+                }
+
+                try {
+                    $disk->put($rendition . '.lock', (string) time());
+                } catch (\Throwable $e) {
+                    continue;
+                }
+
+                \App\Jobs\DMS\GenerateVideoRendition::dispatch($id, $label, $height);
+            }
+        }
+
+        return $this->renditions($id);
+    }
+
+    /**
+     * Transcode one rendition (runs inside the queue job). Cleans up its lock
+     * and never upscales a source that is already at/below the target height.
+     */
+    public function generateVideoRendition($id, $label, $height)
+    {
+        $getData = DMSDocMstr::where('id', $id)->with('folder.parentFolders')->first();
+        if (!$getData) {
+            return;
+        }
+        $getData = $getData->toArray();
+
+        $root = empty($getData['folder']) ? $getData['dfm_root_mstr'] : $getData['folder']['dfm_root_mstr'];
+        $path = !empty($getData['folder']) ? $this->pathCreator($getData['folder']) : '';
+
+        [$disk, $fullPath] = $this->getFilePath($getData['p_u_username'], $path, $getData['ddm_doc_name'], $root);
+        $rendition = $this->renditionPath($fullPath, $label);
+        $lock = $rendition . '.lock';
+
+        if ($disk->exists($rendition)) {
+            try {
+                $disk->delete($lock);
+            } catch (\Throwable $e) {
+            }
+            return;
+        }
+
+        [$srcPath, $isTempSrc] = $this->localCopyPath($disk, $fullPath);
+        $tmpOut = sys_get_temp_dir() . DIRECTORY_SEPARATOR . uniqid('dms_out_', true) . '.mp4';
+
+        try {
+            $srcHeight = $this->probeVideoHeight($srcPath);
+            if ($srcHeight <= 0) {
+                logger('generateVideoRendition: unreadable video', ['doc' => $id, 'label' => $label]);
+                return;
+            }
+            if ($srcHeight <= (int) $height) {
+                // Never upscale: the original is already at (or below) this quality.
+                return;
+            }
+
+            if (!$this->runFfmpeg($srcPath, $tmpOut, (int) $height) || !is_file($tmpOut) || filesize($tmpOut) === 0) {
+                logger('generateVideoRendition: encode failed', ['doc' => $id, 'label' => $label]);
+                return;
+            }
+
+            $stream = fopen($tmpOut, 'rb');
+            $disk->writeStream($rendition, $stream);
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+        } finally {
+            if ($isTempSrc && is_file($srcPath)) {
+                @unlink($srcPath);
+            }
+            if (is_file($tmpOut)) {
+                @unlink($tmpOut);
+            }
+            try {
+                $disk->delete($lock);
+            } catch (\Throwable $e) {
+            }
+        }
     }
 
     public function sourceOnly($id)

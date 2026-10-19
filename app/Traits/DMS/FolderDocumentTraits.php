@@ -557,6 +557,156 @@ trait FolderDocumentTraits
         return $detected ?: 'application/octet-stream';
     }
 
+    /**
+     * Quality renditions offered for videos: [label => target height].
+     */
+    public function videoRenditionTargets()
+    {
+        return ['1080p' => 1080, '720p' => 720, '480p' => 480, '360p' => 360];
+    }
+
+    public function isVideoName($name)
+    {
+        return in_array(strtolower(pathinfo((string) $name, PATHINFO_EXTENSION)), [
+            'mp4', 'm4v', 'mov', 'webm', 'ogv', 'ogg', 'avi', 'mkv', 'mpg', 'mpeg', 'wmv',
+        ]);
+    }
+
+    /**
+     * Path of a rendition next to the original file, e.g.
+     * "author/DMS_abc.mp4" -> "author/DMS_abc.720p.mp4".
+     */
+    public function renditionPath($fullPath, $label)
+    {
+        $dir = dirname($fullPath);
+        $base = pathinfo($fullPath, PATHINFO_FILENAME);
+        $ext = pathinfo($fullPath, PATHINFO_EXTENSION) ?: 'mp4';
+        $name = $base . '.' . $label . '.' . $ext;
+
+        return ($dir === '.' || $dir === '') ? $name : $dir . '/' . $name;
+    }
+
+    /**
+     * Download-friendly display name for a rendition, e.g.
+     * "TEASHER.mp4" + "720p" -> "TEASHER (720p).mp4".
+     */
+    public function renditionRealName($realName, $label)
+    {
+        $base = pathinfo((string) $realName, PATHINFO_FILENAME);
+        $ext = pathinfo((string) $realName, PATHINFO_EXTENSION) ?: 'mp4';
+
+        return $base . ' (' . $label . ').' . $ext;
+    }
+
+    /**
+     * Resolve the local filesystem path of a stored file for tools like ffmpeg,
+     * copying it to a temp file when the disk is remote (S3/FTP). Returns
+     * [$absolutePath, $isTemp].
+     */
+    public function localCopyPath($disk, $fullPath)
+    {
+        try {
+            $absolute = $disk->path($fullPath);
+            if ($absolute && is_file($absolute)) {
+                return [$absolute, false];
+            }
+        } catch (\Throwable $e) {
+            // non-local driver (S3/FTP) -> copy below
+        }
+
+        $tmp = tempnam(sys_get_temp_dir(), 'dms_src_');
+        $in = $disk->readStream($fullPath);
+        $out = fopen($tmp, 'wb');
+        if (is_resource($in)) {
+            stream_copy_to_stream($in, $out);
+            fclose($in);
+        }
+        fclose($out);
+
+        return [$tmp, true];
+    }
+
+    /**
+     * True while a rendition transcode is in flight (lock file present and
+     * younger than $ttl). A stale lock left by a killed worker is ignored.
+     */
+    public function isRenditionProcessing($disk, $renditionPath, $ttl = 1800)
+    {
+        $lock = $renditionPath . '.lock';
+        if (!$disk->exists($lock)) {
+            return false;
+        }
+
+        try {
+            return (time() - (int) $disk->lastModified($lock)) < $ttl;
+        } catch (\Throwable $e) {
+            return true;
+        }
+    }
+
+    public function ffmpegBinary()
+    {
+        return config('dms.ffmpeg', 'ffmpeg');
+    }
+
+    public function ffprobeBinary()
+    {
+        return config('dms.ffprobe', 'ffprobe');
+    }
+
+    /**
+     * Height (px) of the first video stream, or 0 when it can't be read.
+     */
+    public function probeVideoHeight($path)
+    {
+        try {
+            $process = new \Symfony\Component\Process\Process([
+                $this->ffprobeBinary(), '-v', 'error', '-select_streams', 'v:0',
+                '-show_entries', 'stream=height', '-of', 'csv=p=0', $path,
+            ]);
+            $process->setTimeout(120);
+            $process->run();
+
+            if (!$process->isSuccessful()) {
+                return 0;
+            }
+
+            return (int) trim($process->getOutput());
+        } catch (\Throwable $e) {
+            logger('ffprobe error', ['error' => $e->getMessage()]);
+            return 0;
+        }
+    }
+
+    /**
+     * Transcode $srcPath down to $height (H.264/AAC, faststart) at $outPath.
+     * scale=-2: keeps the aspect ratio and forces an even width.
+     */
+    public function runFfmpeg($srcPath, $outPath, $height)
+    {
+        try {
+            $process = new \Symfony\Component\Process\Process([
+                $this->ffmpegBinary(), '-y', '-i', $srcPath,
+                '-vf', 'scale=-2:' . (int) $height,
+                '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24',
+                '-c:a', 'aac', '-b:a', '128k',
+                '-movflags', '+faststart',
+                $outPath,
+            ]);
+            $process->setTimeout(3500);
+            $process->run();
+
+            if (!$process->isSuccessful()) {
+                logger('ffmpeg failed', ['error' => $process->getErrorOutput()]);
+            }
+
+            return $process->isSuccessful();
+        } catch (\Throwable $e) {
+            logger('ffmpeg error', ['error' => $e->getMessage()]);
+            return false;
+        }
+    }
+
     public function uploadFiles($author, $path, $file, $contents, $root = '')
     {
         // logger('disk', [$this->getAliasFolderbyAuthor($author, 'root', $root)]);
