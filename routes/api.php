@@ -11,6 +11,7 @@ use App\Http\Controllers\API\PORTAL\MobileGencodeController;
 use App\Http\Controllers\API\MOBILE\LabelManagerController;
 use App\Http\Controllers\STXI\EMS2\labelPrintController;
 use App\Http\Controllers\API\PORTAL\FrontPageController;
+use App\Http\Controllers\API\PORTAL\PageVisitController;
 use App\Http\Controllers\API\PORTAL\FrontendConfigController;
 use App\Http\Controllers\STXI\EMS2\TYOAutoBarcodeController;
 use App\Http\Controllers\STXI\EMS2\YPODailyConfController;
@@ -135,6 +136,7 @@ Route::group(['prefix' => 'domain'], function () {
 
 Route::group(['prefix' => 'fpmanager'], function () {
     Route::get('getFPMenu', [FrontPageController::class, 'getFPMenu']);
+    Route::get('getMyFPMenu', [FrontPageController::class, 'getMyFPMenu']);
     Route::post('saveNavMenu', [FrontPageController::class, 'saveNavMenu']);
     Route::get('getNavMenu', [FrontPageController::class, 'getNavMenuFromAPI']);
     Route::get('getNavMenu/{id}', [FrontPageController::class, 'getNavMenuFromAPI']);
@@ -164,6 +166,11 @@ Route::group(['prefix' => 'fpmanager'], function () {
     //Test
 
     Route::post('saveSubscriber', [FrontPageController::class, 'updateBulkSubscribePosts']);
+
+    // Page/post activity (visits from email links and direct access).
+    Route::post('pageVisits', [PageVisitController::class, 'index']);
+    Route::post('pageVisits/deleteBulk', [PageVisitController::class, 'destroyBulk']);
+    Route::delete('pageVisits/{id}', [PageVisitController::class, 'destroy']);
 });
 
 Route::group(['prefix' => 'ams'], function () {

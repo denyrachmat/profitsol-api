@@ -130,6 +130,35 @@ class FrontPageController extends BaseController
         }
     }
 
+    /**
+     * Front Page Configuration menus granted to the requesting user
+     * (UPDATE_FP). Lets the admin dialog pick up newly added menus without
+     * requiring a re-login, since the login response is cached client-side.
+     */
+    public function getMyFPMenu(Request $request)
+    {
+        $username = trim((string) $request->header('username', ''));
+        if ($username === '') {
+            return $this->handleError('Unauthorized', [], 401);
+        }
+
+        $dataGencode = $this->getDataGencode(
+            'UPDATE_FP',
+            ['pgm_value' => $username],
+            ['ID_MENU' => 'pgm_value2|int']
+        );
+
+        $menus = [];
+        foreach ($dataGencode as $valueGencode) {
+            $menu = $this->getFPMenu($valueGencode['ID_MENU'])->getOriginalContent()['data'][0] ?? [];
+            if (!empty($menu)) {
+                $menus[] = $menu;
+            }
+        }
+
+        return $this->handleResponse($menus, 'Front page menu retrieved successfully');
+    }
+
     public function getNavMenuFromAPI($showAll = false)
     {
         $roleFilter = (bool) request()->query('rolefilter', false);
@@ -897,7 +926,13 @@ class FrontPageController extends BaseController
                     }
                 }
 
-                $url = config('app.fe_url') ? config('app.fe_url'): config('app.url');
+                $url = rtrim((string) (config('app.fe_url') ?: config('app.url')), '/');
+
+                // Mark notification-driven visits so the FP activity log can
+                // tell email clicks apart from direct page access.
+                $postLink = $url . '/pages/' . ($notifCategories[0] ?? 'uncategorized') . '/' . ($dataForm['url'] ?? '');
+                $postLink .= (Str::contains($postLink, '?') ? '&' : '?') . 'src=email';
+
                 foreach ($getListActiveUsers as $keyUser => $valueUser) {
                     notifSentQueue::dispatch(
                         $dataForm['p_u_username'],
@@ -909,7 +944,7 @@ class FrontPageController extends BaseController
                         null,
                         'post',
                         'email',
-                        $url . '/pages/' . ($notifCategories[0] ?? 'uncategorized') . '/' . $dataForm['url'],
+                        $postLink,
                         '',
                         '',
                         $request->graph ?? null,

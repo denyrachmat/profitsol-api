@@ -3039,7 +3039,14 @@ PROMPT;
             $checkByID = $this->viewByID($slug, $request->header('username'))->getOriginalContent();
 
             if (($checkByID['status'] ?? false) == true) {
-                return $this->pageRoleDenied((int) $slug, $roleId) ?? $checkByID;
+                $denied = $this->pageRoleDenied((int) $slug, $roleId);
+                if ($denied) {
+                    return $denied;
+                }
+
+                $this->recordPageVisit($request, (int) $slug, (string) $slug);
+
+                return $checkByID;
             }
         }
 
@@ -3059,7 +3066,19 @@ PROMPT;
             return $denied;
         }
 
+        $this->recordPageVisit($request, (int) $getGencode->pgm_value, (string) $slug);
+
         return $this->viewByID((int) $getGencode->pgm_value, $request->header('username'))->getOriginalContent();
+    }
+
+    /**
+     * Log a front-page view (who + from where) for the FP Configuration
+     * "User Activity" menu. Never throws: analytics must not break rendering.
+     */
+    private function recordPageVisit(Request $request, int $formId, string $slug): void
+    {
+        app(\App\Http\Controllers\API\PORTAL\PageVisitController::class)
+            ->record($request, $formId, $slug);
     }
 
     /**
