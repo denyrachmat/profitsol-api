@@ -710,18 +710,29 @@ trait FolderDocumentTraits
     /**
      * Generate a JPEG thumbnail of an image document into $destPath.
      * Tries ffmpeg first (always available on the DMS host), then GD.
+     *
+     * Writes to a sibling temp file and renames it into place, so concurrent
+     * requests (several users opening the same folder) can never serve a
+     * half-written JPEG.
      */
     public function generateImageThumbnail($disk, $fullPath, $destPath, $width = 320)
     {
         [$srcPath, $isTemp] = $this->localCopyPath($disk, $fullPath);
+        $tmpPath = $destPath . '.' . getmypid() . '.' . uniqid() . '.jpg';
 
         try {
-            if ($this->makeImageThumbWithFfmpeg($srcPath, $destPath, $width)) {
-                return true;
+            $created = $this->makeImageThumbWithFfmpeg($srcPath, $tmpPath, $width)
+                || $this->makeImageThumbWithGd($srcPath, $tmpPath, $width);
+
+            if (!$created || !is_file($tmpPath)) {
+                return false;
             }
 
-            return $this->makeImageThumbWithGd($srcPath, $destPath, $width);
+            return @rename($tmpPath, $destPath);
         } finally {
+            if (is_file($tmpPath)) {
+                @unlink($tmpPath);
+            }
             if ($isTemp && is_file($srcPath)) {
                 @unlink($srcPath);
             }

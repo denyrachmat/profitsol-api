@@ -537,11 +537,29 @@ class DocumentController extends BaseController
             return null;
         }
 
-        $dir = storage_path('app/dms_thumbs');
+        // Thumbnails live under the public document root so Apache/Cloudflare
+        // can serve them as plain static files: no PHP/DB per image, and a
+        // thumbnail is shared by every user (and edge-cached) after it exists.
+        $dir = public_path('dms-thumbs');
         if (!is_dir($dir)) {
             @mkdir($dir, 0775, true);
         }
+        if (!is_dir($dir) || !is_writable($dir)) {
+            $dir = storage_path('app/dms_thumbs');
+            if (!is_dir($dir)) {
+                @mkdir($dir, 0775, true);
+            }
+        }
         $thumbPath = $dir . DIRECTORY_SEPARATOR . $id . '_' . $width . '.jpg';
+
+        // One-time migration of thumbnails generated before they lived in the
+        // public root, so deploying doesn't re-encode every existing image.
+        if (!is_file($thumbPath) && strpos($dir, public_path()) === 0) {
+            $legacy = storage_path('app/dms_thumbs' . DIRECTORY_SEPARATOR . $id . '_' . $width . '.jpg');
+            if (is_file($legacy)) {
+                @copy($legacy, $thumbPath);
+            }
+        }
 
         try {
             $srcModified = (int) $disk->lastModified($fullPath);

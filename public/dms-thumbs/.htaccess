@@ -1,0 +1,8 @@
+# Generated DMS thumbnails: served statically by Apache and cached at the edge.
+Options -Indexes
+
+<IfModule mod_headers.c>
+  <FilesMatch "\.(jpg|jpeg|png|webp)$">
+    Header set Cache-Control "public, max-age=31536000, immutable"
+  </FilesMatch>
+</IfModule>
