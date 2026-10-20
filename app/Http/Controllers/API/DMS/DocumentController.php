@@ -83,6 +83,19 @@ class DocumentController extends BaseController
             : null;
         $folderPath = !empty($dataFolder) ? $this->pathCreator($dataFolder->toArray()) : '';
 
+        // Same rule as storeChunk(): writing into a shared folder requires a
+        // write grant, and the file stays owned by the folder's owner.
+        $rootName = $req->dfm_root_mstr;
+        if (!empty($dataFolder) && $dataFolder->p_u_username !== $author) {
+            if (!$this->canWriteSharedFolder($dataFolder, $author)) {
+                return $this->handleError('You do not have write access to this shared folder.', [], 403);
+            }
+
+            $author = $dataFolder->p_u_username;
+            $rootName = $dataFolder->dfm_root_mstr ?: $rootName;
+            $req->merge(['dfm_root_mstr' => $rootName]);
+        }
+
         // logger($req->all());
         $result = [];
 
@@ -328,6 +341,23 @@ class DocumentController extends BaseController
             : null;
         $folderPath = !empty($dataFolder) ? $this->pathCreator($dataFolder->toArray()) : '';
 
+        // Uploading into someone else's folder: only allowed when that folder
+        // was shared with the caller with write access. The file keeps
+        // belonging to the folder owner so it shows up in their tree.
+        $rootName = $req->dfm_root_mstr;
+        if (!empty($dataFolder) && $dataFolder->p_u_username !== $author) {
+            if (!$this->canWriteSharedFolder($dataFolder, $author)) {
+                array_map('unlink', glob($tmpDir . '/*.part') ?: []);
+                @rmdir($tmpDir);
+
+                return $this->handleError('You do not have write access to this shared folder.', [], 403);
+            }
+
+            $author = $dataFolder->p_u_username;
+            $rootName = $dataFolder->dfm_root_mstr ?: $rootName;
+            $req->merge(['dfm_root_mstr' => $rootName]);
+        }
+
         $finalTmp = $tmpDir . '/__final.part';
         $out = fopen($finalTmp, 'wb');
         if ($out === false) {
@@ -350,7 +380,7 @@ class DocumentController extends BaseController
 
         $size = filesize($finalTmp);
 
-        $disk = $this->getDiskAlias($author, $req->dfm_root_mstr);
+        $disk = $this->getDiskAlias($author, $rootName);
         $dir = $this->getAliasFolderbyAuthor($author) . '/' . $folderPath;
 
         $stream = fopen($finalTmp, 'rb');
@@ -380,7 +410,7 @@ class DocumentController extends BaseController
             'ddm_doc_real_name' => $value,
             'ddm_doc_size' => $size,
             'ddm_doc_flag' => $req->ddm_doc_flag,
-            'dfm_root_mstr' => $req->dfm_root_mstr,
+            'dfm_root_mstr' => $rootName,
         ]);
 
         $this->queueUploadedDerivatives($req, $doc->id);

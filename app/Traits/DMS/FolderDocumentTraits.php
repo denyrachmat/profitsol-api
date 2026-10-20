@@ -1913,6 +1913,41 @@ trait FolderDocumentTraits
     }
 
     /**
+     * True when the given user was granted edit access to this folder (or to
+     * one of its ancestors) through a share row.
+     */
+    public function canWriteSharedFolder($folder, $username)
+    {
+        $identities = array_values(array_unique(array_filter([
+            $username,
+            $this->getAliasFolderbyAuthor($username, 'user'),
+        ])));
+
+        $audience = array_values(array_unique(array_merge(
+            $identities,
+            $this->roleShareTokens($identities)
+        )));
+
+        $current = $folder;
+        for ($depth = 0; $current && $depth < 50; $depth++) {
+            $allowed = DMSShareDet::where('dfm_id', $current->id)
+                ->whereIn('ddfus_p_u_username', $audience)
+                ->where('ddfus_write', 1)
+                ->exists();
+
+            if ($allowed) {
+                return true;
+            }
+
+            $current = $current->dfm_parent_id
+                ? DMSFolderMstr::where('id', $current->dfm_parent_id)->first()
+                : null;
+        }
+
+        return false;
+    }
+
+    /**
      * Every ddfus_p_u_username value that should resolve for a viewer:
      * public, direct, and role-based grants.
      */
@@ -1940,13 +1975,25 @@ trait FolderDocumentTraits
             // Anonymous visitor: only a public ("all") share is visible.
             $query->where('ddfus_p_u_username', 'all');
         } else {
-            // Public share, a share targeted at the resolved identity, or a
-            // role grant ("role:<id>"). Restricted shares only resolve once
-            // the requester is authenticated and a member of that role.
-            $query->whereIn('ddfus_p_u_username', array_values(array_unique(array_merge(
-                ['all', $requester],
-                $this->roleShareTokens($requester)
-            ))));
+            // Direct shares are stored with the recipient's email in some
+            // flows, so resolve against both the login and its alias.
+            $identities = array_values(array_unique(array_filter([
+                $requester,
+                $this->getAliasFolderbyAuthor($requester, 'user'),
+            ])));
+
+            $audience = array_values(array_unique(array_merge(
+                ['all'],
+                $identities,
+                $this->roleShareTokens($identities)
+            )));
+
+            // Public share, a share targeted at the resolved identity, a role
+            // grant ("role:<id>"), or the owner previewing their own link.
+            $query->where(function ($q) use ($audience, $identities) {
+                $q->whereIn('ddfus_p_u_username', $audience)
+                    ->orWhereIn('p_u_username', $identities);
+            });
         }
 
         return $query->get();
