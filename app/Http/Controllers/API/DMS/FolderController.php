@@ -4,12 +4,14 @@ namespace App\Http\Controllers\API\DMS;
 
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use App\Models\DMS\DMSFolderMstr;
 use App\Models\DMS\DMSDocMstr;
 use App\Traits\DMS\FolderDocumentTraits;
 use App\Http\Controllers\API\PORTAL\BaseController;
 use App\Traits\PORTAL\GencodeTraits;
 use App\Models\PORTAL\PortalGencode;
+use App\Jobs\DMS\WarmFolderThumbnails;
 
 class FolderController extends BaseController
 {
@@ -94,7 +96,24 @@ class FolderController extends BaseController
     {
         $files = $this->getFolder($username, $idParentFolder, $root, $isFetchAll, true, $id);
 
+        $this->warmFolderThumbnails($idParentFolder ?: $id);
+
         return $this->handleResponse($files, 'Data Found !!');
+    }
+
+    /**
+     * Queue thumbnail generation for a browsed folder (at most once every
+     * 30 minutes per folder), so static thumbnails exist for the next visits.
+     */
+    protected function warmFolderThumbnails($folderId)
+    {
+        if (!is_numeric($folderId) || (int) $folderId <= 0) {
+            return;
+        }
+
+        if (Cache::add('dms_thumbs_warm_' . (int) $folderId, 1, 1800)) {
+            WarmFolderThumbnails::dispatch((int) $folderId);
+        }
     }
 
     /**
