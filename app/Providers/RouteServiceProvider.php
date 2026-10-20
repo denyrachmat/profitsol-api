@@ -57,7 +57,19 @@ class RouteServiceProvider extends ServiceProvider
     protected function configureRateLimiting()
     {
         RateLimiter::for('api', function (Request $request) {
-            return Limit::perMinute(60)->by(optional($request->user())->id ?: $request->ip());
+            $key = optional($request->user())->id ?: $request->ip();
+
+            // Folder grids and the media viewer legitimately fire one request
+            // per image/video, so they get their own bucket. Sharing the
+            // general API quota made a photo folder return 429 after ~60
+            // thumbnails (Laravel's default is per-minute, per IP).
+            if ($request->is('api/dms/documents/*/thumb', 'api/dms/documents/*/stream')) {
+                $limit = (int) env('DMS_MEDIA_RATE_LIMIT', 1200);
+
+                return Limit::perMinute(max(60, $limit))->by('dms-media:' . $key);
+            }
+
+            return Limit::perMinute(60)->by($key);
         });
     }
 }

@@ -11,6 +11,7 @@ use Illuminate\Support\Str;
 use App\Traits\DMS\FolderDocumentTraits;
 use App\Models\DMS\DMSDocMstr;
 use App\Models\DMS\DMSFolderMstr;
+use App\Jobs\DMS\GenerateDocumentThumbnail;
 
 class DocumentController extends BaseController
 {
@@ -138,7 +139,7 @@ class DocumentController extends BaseController
                     'dfm_root_mstr' => $req->dfm_root_mstr,
                 ]);
 
-                $this->queueUploadedRenditions($req, $stored->id);
+                $this->queueUploadedDerivatives($req, $stored->id);
                 $result[] = $stored;
             }
 
@@ -195,7 +196,7 @@ class DocumentController extends BaseController
                         'dfm_root_mstr' => $req->dfm_root_mstr
                     ]);
 
-                    $this->queueUploadedRenditions($req, $stored->id);
+                    $this->queueUploadedDerivatives($req, $stored->id);
                     $result[] = $stored;
                 }
             }
@@ -238,7 +239,7 @@ class DocumentController extends BaseController
                     'dfm_root_mstr' => $req->dfm_root_mstr
                 ])->toArray();
 
-                $this->queueUploadedRenditions($req, $stored['id']);
+                $this->queueUploadedDerivatives($req, $stored['id']);
 
                 return $this->handleResponse(array_merge($stored, ['path' => $folderPath]), 'Store successfull !');
             }
@@ -382,7 +383,7 @@ class DocumentController extends BaseController
             'dfm_root_mstr' => $req->dfm_root_mstr,
         ]);
 
-        $this->queueUploadedRenditions($req, $doc->id);
+        $this->queueUploadedDerivatives($req, $doc->id);
 
         return $this->handleResponse([$doc], 'Store successfull !');
     }
@@ -489,18 +490,37 @@ class DocumentController extends BaseController
     public function thumb(Request $request, $id)
     {
         $width = (int) $request->query('w', 320);
-        $width = max(80, min(640, $width));
+        $thumbPath = $this->thumbnailPath($id, $width);
+
+        if (!$thumbPath) {
+            abort(404, 'Thumbnail unavailable');
+        }
+
+        return response()->file($thumbPath, [
+            'Content-Type' => 'image/jpeg',
+            'Cache-Control' => 'public, max-age=604800',
+        ]);
+    }
+
+    /**
+     * Return the cached thumbnail path for a document, generating it when
+     * missing/stale. Null when the document isn't a raster image or the
+     * source file can't be read.
+     */
+    public function thumbnailPath($id, $width = 320)
+    {
+        $width = max(80, min(640, (int) $width));
 
         $getData = DMSDocMstr::where('id', $id)->with('folder.parentFolders')->first();
         if (!$getData) {
-            abort(404, 'File not found');
+            return null;
         }
         $getData = $getData->toArray();
 
         $realName = $getData['ddm_doc_real_name'] ?: $getData['ddm_doc_name'];
         $ext = strtolower(pathinfo($realName, PATHINFO_EXTENSION));
         if (!in_array($ext, ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'], true)) {
-            abort(404, 'No thumbnail for this file type');
+            return null;
         }
 
         $root = empty($getData['folder']) ? $getData['dfm_root_mstr'] : $getData['folder']['dfm_root_mstr'];
@@ -514,7 +534,7 @@ class DocumentController extends BaseController
         );
 
         if (!$disk->exists($fullPath)) {
-            abort(404, 'File not found');
+            return null;
         }
 
         $dir = storage_path('app/dms_thumbs');
@@ -531,14 +551,11 @@ class DocumentController extends BaseController
 
         if (!is_file($thumbPath) || filemtime($thumbPath) < $srcModified) {
             if (!$this->generateImageThumbnail($disk, $fullPath, $thumbPath, $width)) {
-                abort(404, 'Thumbnail unavailable');
+                return null;
             }
         }
 
-        return response()->file($thumbPath, [
-            'Content-Type' => 'image/jpeg',
-            'Cache-Control' => 'public, max-age=604800',
-        ]);
+        return $thumbPath;
     }
 
     /**
@@ -861,12 +878,19 @@ class DocumentController extends BaseController
     }
 
     /**
-     * If the upload request asked for renditions (e.g. "720p,480p"), queue them
-     * right after the document is created so playback never waits on encoding.
+     * Queue the derived assets of a freshly uploaded document: image
+     * thumbnails always (cheap, avoids converting photos on first view) and
+     * video renditions when the upload asked for them (e.g. "720p,480p").
      */
-    protected function queueUploadedRenditions(Request $req, $docId)
+    protected function queueUploadedDerivatives(Request $req, $docId)
     {
-        if (!$docId || !$req->filled('renditions')) {
+        if (!$docId) {
+            return;
+        }
+
+        GenerateDocumentThumbnail::dispatch($docId);
+
+        if (!$req->filled('renditions')) {
             return;
         }
 
