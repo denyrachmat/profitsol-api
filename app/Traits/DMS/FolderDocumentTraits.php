@@ -977,23 +977,60 @@ trait FolderDocumentTraits
     }
 
     /**
-     * Start a chunked folder/file sync. Lists only top-level directories initially
-     * (fast), stores queue in cache. Subdirectories are expanded during polling.
+     * Disk-relative path (including the author alias) to start a scoped
+     * resync from. Returns '' when no folder is given (legacy whole-root sync).
      */
-    public function syncFolderToDBPrepare($author, $root = '')
+    public function resolveSyncStartPath($folderId, $author, $root = '')
+    {
+        $folderId = (int) $folderId;
+        if ($folderId <= 0) {
+            return '';
+        }
+
+        $dbUser = $this->getAliasFolderbyAuthor($author, 'user');
+        $folder = DMSFolderMstr::where('id', $folderId)
+            ->where('p_u_username', $dbUser)
+            ->where('dfm_root_mstr', $root)
+            ->with('parentFolders')
+            ->first();
+
+        if (!$folder) {
+            return '';
+        }
+
+        $rel = $this->pathCreator($folder->toArray());
+        $base = trim((string) $this->getAliasFolderbyAuthor($author), '/');
+
+        return $base !== '' ? $base . '/' . $rel : $rel;
+    }
+
+    /**
+     * Start a chunked folder/file sync. With $startPath (a folder) only that
+     * folder and its subfolders are synced; otherwise the whole root is scanned.
+     * Lists only top-level entries initially (fast), stores queue in cache.
+     * Subdirectories are expanded during polling.
+     */
+    public function syncFolderToDBPrepare($author, $root = '', $startPath = '')
     {
         $disk = $this->getDiskAlias($author, $root);
         $dbUser = $this->getAliasFolderbyAuthor($author, 'user');
 
-        // Only scan top-level dirs here - fast, no recursive walk
-        $topDirs = $disk->directories('');
-        sort($topDirs);
+        // Scoped: begin at the given folder (its subdirs expand during polling).
+        // Whole root: scan every top-level directory.
+        $start = trim((string) $startPath, '/');
+        if ($start !== '') {
+            $topDirs = [$start];
+        } else {
+            $topDirs = $disk->directories('');
+            sort($topDirs);
+        }
 
         $token = 'dms_sync_' . Str::random(24);
         Cache::put($token, [
             'author' => $author,
             'db_user' => $dbUser,
             'root' => $root,
+            'scope' => $start,
             'queue' => $topDirs,
             'done' => 0,
             'total' => count($topDirs), // initial estimate, grows as subdirs expand
@@ -1002,6 +1039,7 @@ trait FolderDocumentTraits
 
         return [
             'token' => $token,
+            'scope' => $start,
             'total' => count($topDirs),
             'done' => 0,
         ];

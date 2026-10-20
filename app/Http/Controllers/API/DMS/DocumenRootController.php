@@ -130,8 +130,9 @@ class DocumenRootController extends BaseController
         return $this->migrateFolderToDB($users, '', [], $root);
     }
 
-    public function folderFilesSyncStart($users, $root) {
-        $data = $this->syncFolderToDBPrepare($users, $root);
+    public function folderFilesSyncStart(Request $request, $users, $root) {
+        $startPath = $this->resolveSyncStartPath($request->query('folder_id'), $users, $root);
+        $data = $this->syncFolderToDBPrepare($users, $root, $startPath);
         return $this->handleResponse($data, 'Sync started');
     }
 
