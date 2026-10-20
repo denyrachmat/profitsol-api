@@ -977,8 +977,11 @@ trait FolderDocumentTraits
     }
 
     /**
-     * Disk-relative path (including the author alias) to start a scoped
-     * resync from. Returns '' when no folder is given (legacy whole-root sync).
+     * Disk-relative path to start a scoped resync from. Returns '' when the
+     * folder can't be resolved (caller falls back to a whole-root sync).
+     *
+     * Walks dfm_parent_id (not parentFolders) so it stays light: the eager
+     * relation also loads every ancestor's docs + shares.
      */
     public function resolveSyncStartPath($folderId, $author, $root = '')
     {
@@ -987,21 +990,51 @@ trait FolderDocumentTraits
             return '';
         }
 
-        $dbUser = $this->getAliasFolderbyAuthor($author, 'user');
-        $folder = DMSFolderMstr::where('id', $folderId)
-            ->where('p_u_username', $dbUser)
-            ->where('dfm_root_mstr', $root)
-            ->with('parentFolders')
-            ->first();
+        $names = [];
+        $current = DMSFolderMstr::where('id', $folderId)->first();
+        $guard = 0;
+        while ($current && $guard++ < 200) {
+            array_unshift($names, $current->dfm_folder_name);
+            if (empty($current->dfm_parent_id)) {
+                break;
+            }
+            $current = DMSFolderMstr::where('id', $current->dfm_parent_id)->first();
+        }
 
-        if (!$folder) {
+        $rel = trim(implode('/', array_filter($names, fn ($n) => $n !== null && $n !== '')), '/');
+        if ($rel === '') {
+            logger()->warning('resync: empty folder path', ['folder_id' => $folderId]);
             return '';
         }
 
-        $rel = $this->pathCreator($folder->toArray());
         $base = trim((string) $this->getAliasFolderbyAuthor($author), '/');
+        $disk = $this->getDiskAlias($author, $root);
 
-        return $base !== '' ? $base . '/' . $rel : $rel;
+        // Data may sit under "<alias>/<path>" or directly under "<path>"
+        // depending on how the root is configured; use whichever exists.
+        $withBase = $base !== '' ? $base . '/' . $rel : $rel;
+        foreach (array_unique([$withBase, $rel]) as $candidate) {
+            try {
+                if ($disk->exists($candidate)) {
+                    logger()->info('resync scope', [
+                        'folder_id' => $folderId,
+                        'scope' => $candidate,
+                        'root' => $root,
+                    ]);
+                    return $candidate;
+                }
+            } catch (\Throwable $e) {
+            }
+        }
+
+        logger()->warning('resync: folder path not found on disk', [
+            'folder_id' => $folderId,
+            'rel' => $rel,
+            'base' => $base,
+            'root' => $root,
+        ]);
+
+        return '';
     }
 
     /**
