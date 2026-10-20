@@ -21,6 +21,8 @@ trait FolderDocumentTraits
     use GencodeTraits;
     /** Last resolved scan path from browsePath(), for debugging. */
     public $browseScanPath = '';
+    /** Memoized folder ancestry rows for path labels (per request). */
+    protected $folderPathCache = [];
     public function getFolder($author, $idParentFolder = 0, $root = '', $isFetchAll = false, $isFetchShared = true, $id = 0, $sharedOnly = false)
     {
         set_time_limit(60);
@@ -138,7 +140,7 @@ trait FolderDocumentTraits
             }
         }
 
-        $dataFolder = $dataFolder->get()->map(function ($item) use ($listFilesOnForms) {
+        $dataFolder = $dataFolder->get()->map(function ($item) use ($listFilesOnForms, $sharedOnly) {
             $sharePointData = $this->getDataGencode('DMS_SHAREPOINT_SHARED', [
                 'pgm_value' => $item->id,
             ], [
@@ -155,6 +157,12 @@ trait FolderDocumentTraits
                 })) > 0;
             }));
 
+            $isSharedRow = $sharedOnly
+                || (isset($item->shared) && count($item->shared) > 0);
+            $pathInfo = $isSharedRow
+                ? $this->pathInfoForFolder($item->dfm_parent_id)
+                : ['path' => '', 'path_parts' => []];
+
             return array_merge(
                 $item->toArray(),
                 [
@@ -163,6 +171,8 @@ trait FolderDocumentTraits
                     'sites' => $sharePointData ? json_decode($sharePointData['sites']) : '',
                     'url' => $sharePointData['url'] ?? '',
                     'type' => 'folder',
+                    'path' => $pathInfo['path'],
+                    'path_parts' => $pathInfo['path_parts'],
                 ]
             );
         })->toArray();
@@ -243,6 +253,12 @@ trait FolderDocumentTraits
                 })) > 0;
             }));
 
+            $isSharedRow = $sharedOnly
+                || (isset($item->shared) && count($item->shared) > 0);
+            $pathInfo = $isSharedRow
+                ? $this->pathInfoForFolder($item->dfm_id)
+                : ['path' => '', 'path_parts' => []];
+
             return array_merge(
                 $item->toArray(),
                 [
@@ -250,6 +266,8 @@ trait FolderDocumentTraits
                     'type' => 'file',
                     'from_sharepoint' => $sharePointData ? true : false,
                     'sites' => $sharePointData ? json_decode($sharePointData['sites']) : '',
+                    'path' => $pathInfo['path'],
+                    'path_parts' => $pathInfo['path_parts'],
                     'url' => isset($sharePointData['url'])
                         ? $sharePointData['url']
                         : ($sharedOnly
@@ -350,6 +368,42 @@ trait FolderDocumentTraits
         }
 
         return $hasil;
+    }
+
+    /**
+     * Human-readable ancestry for a folder id (root-most first).
+     * Memoized per request; used to disambiguate duplicate names.
+     */
+    public function pathInfoForFolder($folderId)
+    {
+        $parts = [];
+        $current = is_numeric($folderId) ? (int) $folderId : 0;
+        $guard = 0;
+
+        while ($current > 0 && $guard++ < 200) {
+            if (!array_key_exists($current, $this->folderPathCache)) {
+                $row = DMSFolderMstr::select('id', 'dfm_folder_name', 'dfm_parent_id')->find($current);
+                $this->folderPathCache[$current] = $row
+                    ? [
+                        'label' => $row->dfm_folder_name,
+                        'parent' => (int) ($row->dfm_parent_id ?? 0),
+                    ]
+                    : null;
+            }
+
+            $row = $this->folderPathCache[$current];
+            if (!$row) {
+                break;
+            }
+
+            array_unshift($parts, ['id' => $current, 'label' => $row['label']]);
+            $current = $row['parent'];
+        }
+
+        return [
+            'path' => implode(' / ', array_column($parts, 'label')),
+            'path_parts' => $parts,
+        ];
     }
 
     public function createNewFolder($author, $path, $root = '')

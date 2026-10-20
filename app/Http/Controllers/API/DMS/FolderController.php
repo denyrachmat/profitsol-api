@@ -102,6 +102,102 @@ class FolderController extends BaseController
     }
 
     /**
+     * Deep search across the caller's own folders and files (all sub-folders
+     * under the selected root). Every hit carries its ancestry so the UI can
+     * show where it lives and jump straight to it.
+     *
+     * GET dms/folderList/search/{username}/{root?}?q=...&limit=...
+     */
+    public function search(Request $request, $username, $root = '-')
+    {
+        try {
+            $term = trim((string) $request->query('q', ''));
+            $limit = (int) $request->query('limit', 25);
+            $limit = max(1, min($limit, 50));
+
+            if ($term === '') {
+                return $this->handleResponse([
+                    'query' => '',
+                    'folders' => [],
+                    'files' => [],
+                    'total' => 0,
+                ], 'Data Found !!');
+            }
+
+            $alias = $this->getAliasFolderbyAuthor($username, 'user');
+            $rootFilter = in_array($root, ['', '-', 'all'], true) ? null : $root;
+            $like = '%' . $term . '%';
+
+            $folders = DMSFolderMstr::with('shared')
+                ->where('p_u_username', $alias)
+                ->when($rootFilter, function ($q) use ($rootFilter) {
+                    $q->where('dfm_root_mstr', $rootFilter);
+                })
+                ->where('dfm_folder_name', 'like', $like)
+                ->orderBy('dfm_folder_name')
+                ->limit($limit)
+                ->get();
+
+            $files = DMSDocMstr::with('shared')
+                ->where('p_u_username', $alias)
+                ->when($rootFilter, function ($q) use ($rootFilter) {
+                    $q->where('dfm_root_mstr', $rootFilter);
+                })
+                ->where(function ($q) use ($like) {
+                    $q->where('ddm_doc_name', 'like', $like)
+                        ->orWhere('ddm_doc_real_name', 'like', $like);
+                })
+                ->orderBy('ddm_doc_real_name')
+                ->limit($limit)
+                ->get();
+
+            $sharePoint = PortalGencode::where('pgm_code', 'DMS_SHAREPOINT_SHARED')
+                ->whereIn('pgm_value', $folders->pluck('id')->merge($files->pluck('id'))->map(function ($id) {
+                    return (string) $id;
+                })->all())
+                ->get()
+                ->keyBy('pgm_value');
+
+            $folderRows = $folders->map(function ($item) use ($sharePoint) {
+                $pathInfo = $this->pathInfoForFolder($item->dfm_parent_id);
+                $sp = $sharePoint->get((string) $item->id);
+
+                return array_merge($item->toArray(), [
+                    'type' => 'folder',
+                    'path' => $pathInfo['path'],
+                    'path_parts' => $pathInfo['path_parts'],
+                    'from_sharepoint' => $sp ? true : false,
+                    'sites' => $sp && $sp->pgm_value2 ? json_decode($sp->pgm_value2) : '',
+                    'url' => $sp->pgm_value3 ?? '',
+                ]);
+            })->values();
+
+            $fileRows = $files->map(function ($item) use ($sharePoint) {
+                $pathInfo = $this->pathInfoForFolder($item->dfm_id);
+                $sp = $sharePoint->get((string) $item->id);
+
+                return array_merge($item->toArray(), [
+                    'type' => 'file',
+                    'path' => $pathInfo['path'],
+                    'path_parts' => $pathInfo['path_parts'],
+                    'from_sharepoint' => $sp ? true : false,
+                    'sites' => $sp && $sp->pgm_value2 ? json_decode($sp->pgm_value2) : '',
+                    'url' => $sp->pgm_value3 ?? '',
+                ]);
+            })->values();
+
+            return $this->handleResponse([
+                'query' => $term,
+                'folders' => $folderRows,
+                'files' => $fileRows,
+                'total' => $folderRows->count() + $fileRows->count(),
+            ], 'Data Found !!');
+        } catch (\Throwable $th) {
+            return $this->handleError($th->getMessage());
+        }
+    }
+
+    /**
      * Queue thumbnail generation for a browsed folder (at most once every
      * 30 minutes per folder), so static thumbnails exist for the next visits.
      */
