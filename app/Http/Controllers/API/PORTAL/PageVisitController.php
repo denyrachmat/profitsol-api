@@ -9,6 +9,7 @@ use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Schema;
 
 class PageVisitController extends BaseController
 {
@@ -61,6 +62,21 @@ class PageVisitController extends BaseController
      */
     public function index(Request $request)
     {
+        if (!Schema::connection('sqlsrv')->hasTable('portal_page_visit_mstr')) {
+            return $this->handleResponse([
+                'rows' => [],
+                'total' => 0,
+                'summary' => [
+                    'total' => 0,
+                    'email' => 0,
+                    'direct' => 0,
+                    'unique_users' => 0,
+                    'guests' => 0,
+                ],
+                'not_migrated' => true,
+            ], 'Page visits table is not migrated yet');
+        }
+
         $rowsPerPage = (int) $request->input('rowsPerPage', 25);
         if ($rowsPerPage <= 0) {
             $rowsPerPage = 25;
