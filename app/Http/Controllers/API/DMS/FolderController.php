@@ -92,9 +92,11 @@ class FolderController extends BaseController
         return $this->handleResponse($files, 'Data Found !!');
     }
 
-    public function showList($username, $root, $idParentFolder = null, $isFetchAll = false, $id = 0)
+    public function showList($username, $root, $idParentFolder = null, $isFetchAll = false, $id = 0, $shared = false)
     {
-        $files = $this->getFolder($username, $idParentFolder, $root, $isFetchAll, true, $id);
+        $root = in_array($root, ['', '-', 'all'], true) ? '' : $root;
+
+        $files = $this->getFolder($username, $idParentFolder, $root, $isFetchAll, true, $id, (bool) $shared);
 
         $this->warmFolderThumbnails($idParentFolder ?: $id);
 
