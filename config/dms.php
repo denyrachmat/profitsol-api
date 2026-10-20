@@ -29,4 +29,17 @@ return [
 
     'rendition_queue' => env('DMS_RENDITION_QUEUE', 'renditions'),
 
+    /*
+    |--------------------------------------------------------------------------
+    | Dedicated queue for image thumbnails
+    |--------------------------------------------------------------------------
+    |
+    | Thumbnail conversion is short but bursty (a whole uploaded folder at
+    | once), so it gets its own queue/worker instead of sharing the default
+    | queue with notifications or the long-running rendition jobs.
+    |
+    */
+
+    'thumbnail_queue' => env('DMS_THUMBNAIL_QUEUE', 'thumbnails'),
+
 ];

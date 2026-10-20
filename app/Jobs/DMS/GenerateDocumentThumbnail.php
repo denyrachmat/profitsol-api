@@ -28,6 +28,7 @@ class GenerateDocumentThumbnail implements ShouldQueue
     {
         $this->docId = $docId;
         $this->width = max(80, min(640, (int) $width));
+        $this->onQueue(config('dms.thumbnail_queue', 'thumbnails'));
     }
 
     public function middleware()
