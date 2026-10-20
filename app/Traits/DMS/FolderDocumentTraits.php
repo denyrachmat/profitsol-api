@@ -14,6 +14,7 @@ use Config;
 use Illuminate\Http\Request;
 use App\Models\CMS\FormMaster;
 use App\Traits\PORTAL\GencodeTraits;
+use App\Models\PORTAL\PortalRoleUserMap;
 use Illuminate\Filesystem\FilesystemAdapter;
 
 trait FolderDocumentTraits
@@ -78,7 +79,7 @@ trait FolderDocumentTraits
                 'ddm_id',
             );
 
-        $getShared = (clone $getSharedHeader)->whereIn('ddfus_p_u_username', [$users, 'all'])
+        $getShared = (clone $getSharedHeader)->whereIn('ddfus_p_u_username', $this->shareAudience($author, $users))
             ->where('p_u_username', '<>', $users)
             ->get()
             ->toArray();
@@ -1878,6 +1879,42 @@ trait FolderDocumentTraits
         return $header ? trim($header) : '';
     }
 
+    /**
+     * Role ids (as "role:<id>" share tokens) granted to the given identities.
+     * Role shares reuse the existing ddfus_p_u_username column, so no schema
+     * change is needed.
+     */
+    public function roleShareTokens($usernames)
+    {
+        $usernames = is_array($usernames) ? $usernames : [$usernames];
+        $usernames = array_values(array_unique(array_filter($usernames)));
+
+        if (empty($usernames)) {
+            return [];
+        }
+
+        return PortalRoleUserMap::whereIn('u_username', $usernames)
+            ->pluck('rm_role_id')
+            ->unique()
+            ->map(function ($id) {
+                return 'role:' . $id;
+            })
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Every ddfus_p_u_username value that should resolve for a viewer:
+     * public, direct, and role-based grants.
+     */
+    protected function shareAudience($author, $users)
+    {
+        return array_values(array_unique(array_merge(
+            ['all', $users],
+            $this->roleShareTokens([$author, $users])
+        )));
+    }
+
     public function getSharedToken(Request $request, $token, $sharedId = '', $users = 'all')
     {
         $requester = $this->resolveShareRequester($request);
@@ -1894,12 +1931,13 @@ trait FolderDocumentTraits
             // Anonymous visitor: only a public ("all") share is visible.
             $query->where('ddfus_p_u_username', 'all');
         } else {
-            // Public share OR one targeted at the resolved identity. Restricted
-            // (user/role) shares therefore only resolve once authenticated.
-            $query->where(function ($q) use ($requester) {
-                $q->where('ddfus_p_u_username', 'all')
-                    ->orWhere('ddfus_p_u_username', $requester);
-            });
+            // Public share, a share targeted at the resolved identity, or a
+            // role grant ("role:<id>"). Restricted shares only resolve once
+            // the requester is authenticated and a member of that role.
+            $query->whereIn('ddfus_p_u_username', array_values(array_unique(array_merge(
+                ['all', $requester],
+                $this->roleShareTokens($requester)
+            ))));
         }
 
         return $query->get();
