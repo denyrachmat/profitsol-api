@@ -138,6 +138,7 @@ class DocumentController extends BaseController
                     'dfm_root_mstr' => $req->dfm_root_mstr,
                 ]);
 
+                $this->queueUploadedRenditions($req, $stored->id);
                 $result[] = $stored;
             }
 
@@ -194,6 +195,7 @@ class DocumentController extends BaseController
                         'dfm_root_mstr' => $req->dfm_root_mstr
                     ]);
 
+                    $this->queueUploadedRenditions($req, $stored->id);
                     $result[] = $stored;
                 }
             }
@@ -235,6 +237,8 @@ class DocumentController extends BaseController
                     'ddm_doc_flag' => $req->ddm_doc_flag,
                     'dfm_root_mstr' => $req->dfm_root_mstr
                 ])->toArray();
+
+                $this->queueUploadedRenditions($req, $stored['id']);
 
                 return $this->handleResponse(array_merge($stored, ['path' => $folderPath]), 'Store successfull !');
             }
@@ -377,6 +381,8 @@ class DocumentController extends BaseController
             'ddm_doc_flag' => $req->ddm_doc_flag,
             'dfm_root_mstr' => $req->dfm_root_mstr,
         ]);
+
+        $this->queueUploadedRenditions($req, $doc->id);
 
         return $this->handleResponse([$doc], 'Store successfull !');
     }
@@ -525,12 +531,51 @@ class DocumentController extends BaseController
     /**
      * Kick off background transcoding of every missing rendition (idempotent:
      * a per-rendition lock keeps concurrent viewers from queuing duplicates).
+     *
+     * Optional `labels` (e.g. "720p,480p" or labels[]) limits which qualities
+     * are queued; `?force=1` clears failed markers and retries.
      */
     public function prepareRenditions(Request $request, $id)
     {
+        if (!DMSDocMstr::where('id', $id)->exists()) {
+            abort(404, 'File not found');
+        }
+
+        $labels = $this->parseRenditionLabels($request->input('labels'));
+        $this->queueRenditionsForDoc($id, $labels, $request->boolean('force'));
+
+        return $this->renditions($id);
+    }
+
+    /**
+     * Normalize a requested rendition selection against the supported targets.
+     * Returns [] when nothing (or nothing valid) was requested.
+     */
+    protected function parseRenditionLabels($raw)
+    {
+        $targets = array_keys($this->videoRenditionTargets());
+
+        if (is_string($raw)) {
+            $raw = preg_split('/[,\s]+/', $raw, -1, PREG_SPLIT_NO_EMPTY);
+        }
+
+        if (!is_array($raw) || count($raw) === 0) {
+            return [];
+        }
+
+        return array_values(array_intersect($targets, array_map('strval', $raw)));
+    }
+
+    /**
+     * Queue the (missing) encodes for a document, handling locks, ".na" and
+     * ".failed" markers. $only limits the qualities ([] = all targets).
+     * Smallest-first, so a low-bandwidth option becomes usable soonest.
+     */
+    public function queueRenditionsForDoc($id, array $only = [], $force = false)
+    {
         $getData = DMSDocMstr::where('id', $id)->with('folder.parentFolders')->first();
         if (!$getData) {
-            abort(404, 'File not found');
+            return;
         }
         $getData = $getData->toArray();
 
@@ -538,50 +583,64 @@ class DocumentController extends BaseController
         $path = !empty($getData['folder']) ? $this->pathCreator($getData['folder']) : '';
         $realName = $getData['ddm_doc_real_name'] ?: $getData['ddm_doc_name'];
 
-        // "?force=1" clears failed markers and retries (manual recovery action).
-        $force = $request->boolean('force');
-
-        if ($this->isVideoName($realName)) {
-            [$disk, $fullPath] = $this->getFilePath($getData['p_u_username'], $path, $getData['ddm_doc_name'], $root);
-
-            // Smallest-first: a low-bandwidth option becomes usable soonest
-            // while the heavier encodes are still running.
-            $targets = $this->videoRenditionTargets();
-            asort($targets);
-
-            foreach ($targets as $label => $height) {
-                $rendition = $this->renditionPath($fullPath, $label);
-
-                if ($disk->exists($rendition) || $disk->exists($rendition . '.na')) {
-                    continue; // already made, or not applicable
-                }
-
-                if ($disk->exists($rendition . '.failed')) {
-                    if (!$force) {
-                        continue; // known-bad; don't re-queue on every view
-                    }
-                    try {
-                        $disk->delete($rendition . '.failed');
-                    } catch (\Throwable $e) {
-                    }
-                }
-
-                if ($this->isRenditionProcessing($disk, $rendition)) {
-                    continue;
-                }
-
-                try {
-                    $disk->put($rendition . '.lock', (string) time());
-                } catch (\Throwable $e) {
-                    continue;
-                }
-
-                \App\Jobs\DMS\GenerateVideoRendition::dispatch($id, $label, $height)
-                    ->onQueue(config('dms.rendition_queue', 'renditions'));
-            }
+        if (!$this->isVideoName($realName)) {
+            return;
         }
 
-        return $this->renditions($id);
+        [$disk, $fullPath] = $this->getFilePath($getData['p_u_username'], $path, $getData['ddm_doc_name'], $root);
+
+        $targets = $this->videoRenditionTargets();
+        if (!empty($only)) {
+            $targets = array_intersect_key($targets, array_flip($only));
+        }
+        asort($targets);
+
+        foreach ($targets as $label => $height) {
+            $rendition = $this->renditionPath($fullPath, $label);
+
+            if ($disk->exists($rendition) || $disk->exists($rendition . '.na')) {
+                continue; // already made, or not applicable
+            }
+
+            if ($disk->exists($rendition . '.failed')) {
+                if (!$force) {
+                    continue; // known-bad; don't re-queue on every view
+                }
+                try {
+                    $disk->delete($rendition . '.failed');
+                } catch (\Throwable $e) {
+                }
+            }
+
+            if ($this->isRenditionProcessing($disk, $rendition)) {
+                continue;
+            }
+
+            try {
+                $disk->put($rendition . '.lock', (string) time());
+            } catch (\Throwable $e) {
+                continue;
+            }
+
+            \App\Jobs\DMS\GenerateVideoRendition::dispatch($id, $label, $height)
+                ->onQueue(config('dms.rendition_queue', 'renditions'));
+        }
+    }
+
+    /**
+     * If the upload request asked for renditions (e.g. "720p,480p"), queue them
+     * right after the document is created so playback never waits on encoding.
+     */
+    protected function queueUploadedRenditions(Request $req, $docId)
+    {
+        if (!$docId || !$req->filled('renditions')) {
+            return;
+        }
+
+        $labels = $this->parseRenditionLabels($req->input('renditions'));
+        if (count($labels) > 0) {
+            $this->queueRenditionsForDoc($docId, $labels);
+        }
     }
 
     /**
