@@ -482,6 +482,239 @@ class DocumentController extends BaseController
     }
 
     /**
+     * Small JPEG preview for image documents, generated once and cached on
+     * local storage. Lets folder grids show previews without downloading the
+     * multi-MB originals.
+     */
+    public function thumb(Request $request, $id)
+    {
+        $width = (int) $request->query('w', 320);
+        $width = max(80, min(640, $width));
+
+        $getData = DMSDocMstr::where('id', $id)->with('folder.parentFolders')->first();
+        if (!$getData) {
+            abort(404, 'File not found');
+        }
+        $getData = $getData->toArray();
+
+        $realName = $getData['ddm_doc_real_name'] ?: $getData['ddm_doc_name'];
+        $ext = strtolower(pathinfo($realName, PATHINFO_EXTENSION));
+        if (!in_array($ext, ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'], true)) {
+            abort(404, 'No thumbnail for this file type');
+        }
+
+        $root = empty($getData['folder']) ? $getData['dfm_root_mstr'] : $getData['folder']['dfm_root_mstr'];
+        $path = !empty($getData['folder']) ? $this->pathCreator($getData['folder']) : '';
+
+        [$disk, $fullPath] = $this->getFilePath(
+            $getData['p_u_username'],
+            $path,
+            $getData['ddm_doc_name'],
+            $root
+        );
+
+        if (!$disk->exists($fullPath)) {
+            abort(404, 'File not found');
+        }
+
+        $dir = storage_path('app/dms_thumbs');
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0775, true);
+        }
+        $thumbPath = $dir . DIRECTORY_SEPARATOR . $id . '_' . $width . '.jpg';
+
+        try {
+            $srcModified = (int) $disk->lastModified($fullPath);
+        } catch (\Throwable $e) {
+            $srcModified = time();
+        }
+
+        if (!is_file($thumbPath) || filemtime($thumbPath) < $srcModified) {
+            if (!$this->generateImageThumbnail($disk, $fullPath, $thumbPath, $width)) {
+                abort(404, 'Thumbnail unavailable');
+            }
+        }
+
+        return response()->file($thumbPath, [
+            'Content-Type' => 'image/jpeg',
+            'Cache-Control' => 'public, max-age=604800',
+        ]);
+    }
+
+    /**
+     * Download the selected documents (and the contents of the selected
+     * folders, recursively) as a single ZIP archive.
+     */
+    public function bulkDownload(Request $request)
+    {
+        @set_time_limit(0);
+        @ignore_user_abort(true);
+
+        $docIds = $this->parseIdList($request->query('ids'));
+        $folderIds = $this->parseIdList($request->query('folders'));
+
+        if (!empty($folderIds)) {
+            $queue = DMSFolderMstr::whereIn('id', $folderIds)->get();
+            $visited = [];
+
+            while ($queue->isNotEmpty()) {
+                $folder = $queue->shift();
+                if (!$folder || isset($visited[$folder->id])) {
+                    continue;
+                }
+                $visited[$folder->id] = true;
+
+                foreach ($folder->doc()->pluck('id') as $docId) {
+                    $docIds[] = $docId;
+                }
+                foreach ($folder->child()->pluck('id') as $childId) {
+                    if (!isset($visited[$childId])) {
+                        $child = DMSFolderMstr::find($childId);
+                        if ($child) {
+                            $queue->push($child);
+                        }
+                    }
+                }
+            }
+        }
+
+        $docIds = array_values(array_unique(array_map('intval', $docIds)));
+        if (empty($docIds)) {
+            return response()->json([
+                'status' => false,
+                'message' => 'No files to download',
+            ], 422);
+        }
+
+        $maxFiles = (int) env('DMS_BULK_DOWNLOAD_MAX_FILES', 500);
+        if (count($docIds) > $maxFiles) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Too many files (' . count($docIds) . '). Select ' . $maxFiles . ' or fewer.',
+            ], 422);
+        }
+
+        if (!class_exists(\ZipArchive::class)) {
+            return response()->json([
+                'status' => false,
+                'message' => 'ZIP extension is not available on the server',
+            ], 500);
+        }
+
+        $tmpDir = storage_path('app/tmp');
+        if (!is_dir($tmpDir)) {
+            @mkdir($tmpDir, 0775, true);
+        }
+        $zipPath = $tmpDir . DIRECTORY_SEPARATOR . 'dms_' . Str::random(12) . '.zip';
+
+        $zip = new \ZipArchive();
+        if ($zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Unable to create archive',
+            ], 500);
+        }
+
+        $docs = DMSDocMstr::whereIn('id', $docIds)->with('folder.parentFolders')->get();
+        $usedNames = [];
+        $tempFiles = [];
+        $added = 0;
+
+        foreach ($docs as $docModel) {
+            $doc = $docModel->toArray();
+            $root = empty($doc['folder']) ? $doc['dfm_root_mstr'] : $doc['folder']['dfm_root_mstr'];
+            $path = !empty($doc['folder']) ? $this->pathCreator($doc['folder']) : '';
+
+            try {
+                [$disk, $fullPath] = $this->getFilePath(
+                    $doc['p_u_username'],
+                    $path,
+                    $doc['ddm_doc_name'],
+                    $root
+                );
+
+                if (!$disk->exists($fullPath)) {
+                    continue;
+                }
+
+                [$absolute, $isTemp] = $this->localCopyPath($disk, $fullPath);
+                if ($isTemp) {
+                    $tempFiles[] = $absolute;
+                }
+
+                $name = $this->uniqueArchiveName($doc['ddm_doc_real_name'] ?: $doc['ddm_doc_name'], $usedNames);
+                if ($zip->addFile($absolute, $name)) {
+                    $added++;
+                }
+            } catch (\Throwable $e) {
+                logger('bulk download skipped file', [
+                    'id' => $doc['id'] ?? null,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
+        $closed = $zip->close();
+
+        foreach ($tempFiles as $tempFile) {
+            if (is_file($tempFile)) {
+                @unlink($tempFile);
+            }
+        }
+
+        if ($closed !== true || $added === 0) {
+            if (is_file($zipPath)) {
+                @unlink($zipPath);
+            }
+
+            return response()->json([
+                'status' => false,
+                'message' => 'No downloadable files were found',
+            ], 422);
+        }
+
+        return response()->download($zipPath, 'DMS-' . date('Ymd-His') . '.zip', [
+            'Content-Type' => 'application/zip',
+        ])->deleteFileAfterSend(true);
+    }
+
+    protected function parseIdList($raw)
+    {
+        if (is_array($raw)) {
+            $raw = implode(',', $raw);
+        }
+
+        $ids = [];
+        foreach (explode(',', (string) $raw) as $part) {
+            $part = trim($part);
+            if ($part !== '' && ctype_digit($part)) {
+                $ids[] = (int) $part;
+            }
+        }
+
+        return $ids;
+    }
+
+    protected function uniqueArchiveName($name, array &$used)
+    {
+        $name = basename((string) $name);
+        $name = preg_replace('/[\\\\\\/:*?"<>|]+/', '_', $name) ?: 'file';
+
+        $candidate = $name;
+        $i = 1;
+        while (isset($used[strtolower($candidate)])) {
+            $info = pathinfo($name);
+            $suffix = isset($info['extension']) ? '.' . $info['extension'] : '';
+            $base = $info['filename'] ?? 'file';
+            $candidate = $base . ' (' . $i . ')' . $suffix;
+            $i++;
+        }
+        $used[strtolower($candidate)] = true;
+
+        return $candidate;
+    }
+
+    /**
      * List the video quality renditions of a document and whether each is ready.
      */
     public function renditions($id)

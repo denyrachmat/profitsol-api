@@ -707,6 +707,92 @@ trait FolderDocumentTraits
         }
     }
 
+    /**
+     * Generate a JPEG thumbnail of an image document into $destPath.
+     * Tries ffmpeg first (always available on the DMS host), then GD.
+     */
+    public function generateImageThumbnail($disk, $fullPath, $destPath, $width = 320)
+    {
+        [$srcPath, $isTemp] = $this->localCopyPath($disk, $fullPath);
+
+        try {
+            if ($this->makeImageThumbWithFfmpeg($srcPath, $destPath, $width)) {
+                return true;
+            }
+
+            return $this->makeImageThumbWithGd($srcPath, $destPath, $width);
+        } finally {
+            if ($isTemp && is_file($srcPath)) {
+                @unlink($srcPath);
+            }
+        }
+    }
+
+    public function makeImageThumbWithFfmpeg($srcPath, $destPath, $width)
+    {
+        try {
+            $process = new \Symfony\Component\Process\Process([
+                $this->ffmpegBinary(), '-y', '-i', $srcPath,
+                '-vf', 'scale=' . (int) $width . ':-2',
+                '-frames:v', '1', '-q:v', '4',
+                $destPath,
+            ]);
+            $process->setTimeout(60);
+            $process->run();
+
+            return $process->isSuccessful() && is_file($destPath) && filesize($destPath) > 0;
+        } catch (\Throwable $e) {
+            logger('ffmpeg thumbnail error', ['error' => $e->getMessage()]);
+            return false;
+        }
+    }
+
+    public function makeImageThumbWithGd($srcPath, $destPath, $width)
+    {
+        if (!function_exists('imagecreatefromstring') || !function_exists('imagejpeg')) {
+            return false;
+        }
+
+        if (ini_get('memory_limit') !== '-1') {
+            @ini_set('memory_limit', '512M');
+        }
+
+        $data = @file_get_contents($srcPath);
+        if ($data === false) {
+            return false;
+        }
+
+        $source = @imagecreatefromstring($data);
+        unset($data);
+
+        if (!$source) {
+            return false;
+        }
+
+        $srcWidth = imagesx($source);
+        $srcHeight = imagesy($source);
+        if ($srcWidth < 1 || $srcHeight < 1) {
+            imagedestroy($source);
+            return false;
+        }
+
+        $width = (int) $width;
+        $height = max(1, (int) round($srcHeight * ($width / $srcWidth)));
+        $target = imagecreatetruecolor($width, $height);
+        $white = imagecolorallocate($target, 255, 255, 255);
+        imagefill($target, 0, 0, $white);
+        imagecopyresampled($target, $source, 0, 0, 0, 0, $width, $height, $srcWidth, $srcHeight);
+
+        if (function_exists('imagejpeg')) {
+            @imagejpeg($target, $destPath, 82);
+        }
+
+        imagedestroy($source);
+        imagedestroy($target);
+
+        return is_file($destPath) && filesize($destPath) > 0;
+    }
+
     public function uploadFiles($author, $path, $file, $contents, $root = '')
     {
         // logger('disk', [$this->getAliasFolderbyAuthor($author, 'root', $root)]);
