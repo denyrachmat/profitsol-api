@@ -1690,9 +1690,18 @@ trait FolderDocumentTraits
             $token = Str::random(30);
         }
 
+        // Optional per-recipient permissions: { "<identity>" : true|false }.
+        // Falls back to the global ddfus_write when a recipient is absent.
+        $writeMap = $request->input('ddfus_write_map', []);
+        $writeMap = is_array($writeMap) ? $writeMap : [];
+
         $result = [];
         foreach ($request->det as $key => $value) {
             foreach ($request->ddfus_p_u_username as $keyUsers => $valueUsers) {
+                $canWrite = array_key_exists($valueUsers, $writeMap)
+                    ? filter_var($writeMap[$valueUsers], FILTER_VALIDATE_BOOLEAN)
+                    : filter_var($request->ddfus_write, FILTER_VALIDATE_BOOLEAN);
+
                 $result[] = DMSShareDet::updateOrCreate(
                     [
                         'ddm_id' => $value['type'] === 'files' ? $value['id'] : null,
@@ -1703,7 +1712,7 @@ trait FolderDocumentTraits
                     [
                         'p_u_username' => $request->header('username'),
                         'ddfus_read' => $request->ddfus_read,
-                        'ddfus_write' => $request->ddfus_write,
+                        'ddfus_write' => (int) $canWrite,
                     ]
                 );
             }
