@@ -1915,6 +1915,10 @@ trait FolderDocumentTraits
     /**
      * True when the given user was granted edit access to this folder (or to
      * one of its ancestors) through a share row.
+     *
+     * The nearest explicit share wins: a read-only share on the folder itself
+     * overrides a writable share on a parent (otherwise re-sharing a subfolder
+     * as view-only would still allow edits/delete).
      */
     public function canWriteSharedFolder($folder, $username)
     {
@@ -1924,19 +1928,21 @@ trait FolderDocumentTraits
         ])));
 
         $audience = array_values(array_unique(array_merge(
+            ['all'],
             $identities,
             $this->roleShareTokens($identities)
         )));
 
         $current = $folder;
         for ($depth = 0; $current && $depth < 50; $depth++) {
-            $allowed = DMSShareDet::where('dfm_id', $current->id)
+            $grants = DMSShareDet::where('dfm_id', $current->id)
                 ->whereIn('ddfus_p_u_username', $audience)
-                ->where('ddfus_write', 1)
-                ->exists();
+                ->get(['ddfus_write']);
 
-            if ($allowed) {
-                return true;
+            if ($grants->isNotEmpty()) {
+                return $grants->contains(function ($row) {
+                    return (int) $row->ddfus_write === 1;
+                });
             }
 
             $current = $current->dfm_parent_id
