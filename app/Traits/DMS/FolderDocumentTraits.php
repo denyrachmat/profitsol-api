@@ -1948,6 +1948,33 @@ trait FolderDocumentTraits
     }
 
     /**
+     * True when the user may modify (create inside / rename / delete) this
+     * folder: either it is their own, or they hold a writable share on it or
+     * on one of its ancestors.
+     */
+    public function canModifyFolder($folder, $username)
+    {
+        if (is_array($folder)) {
+            $folder = DMSFolderMstr::find($folder['id'] ?? null);
+        }
+
+        if (!$folder || empty($username)) {
+            return false;
+        }
+
+        $identities = array_values(array_unique(array_filter([
+            $username,
+            $this->getAliasFolderbyAuthor($username, 'user'),
+        ])));
+
+        if (in_array($folder->p_u_username, $identities, true)) {
+            return true;
+        }
+
+        return $this->canWriteSharedFolder($folder, $username);
+    }
+
+    /**
      * Every ddfus_p_u_username value that should resolve for a viewer:
      * public, direct, and role-based grants.
      */

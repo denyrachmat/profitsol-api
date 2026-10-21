@@ -1086,9 +1086,22 @@ class DocumentController extends BaseController
      * @param  int  $id
      * @return \Illuminate\Http\Response
      */
-    public function destroy($id)
+    public function destroy(Request $request, $id)
     {
         $splitID = explode(",", base64_decode($id));
+
+        // Never delete a file the caller only has read access to.
+        foreach ($splitID as $docId) {
+            $doc = DMSDocMstr::with('folder')->find($docId);
+
+            if (
+                $doc && $doc->folder && $request->header('username')
+                && !$this->canModifyFolder($doc->folder, $request->header('username'))
+            ) {
+                return $this->handleError('You do not have write access to this shared folder.', [], 403);
+            }
+        }
+
         $data = DMSDocMstr::whereIn('id', $splitID)->with('folder.parentFolders')->get()->toArray();
 
         $deleteRealFiles = [];

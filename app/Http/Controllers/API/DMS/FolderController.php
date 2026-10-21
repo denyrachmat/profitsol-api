@@ -43,11 +43,33 @@ class FolderController extends BaseController
      */
     public function store(Request $request)
     {
+        $ownerUsername = $request->p_u_username;
+        $rootName = $request->dfm_root_mstr;
+
+        // Creating inside an existing folder requires write access to it.
+        // Shared folders belong to the owner, so the new folder is stored
+        // under the owner's tree.
+        if (!empty($request->dfm_parent_id)) {
+            $parent = DMSFolderMstr::find($request->dfm_parent_id);
+
+            if (
+                $parent && $request->header('username')
+                && !$this->canModifyFolder($parent, $request->header('username'))
+            ) {
+                return $this->handleError('You do not have write access to this shared folder.', [], 403);
+            }
+
+            if ($parent) {
+                $ownerUsername = $parent->p_u_username;
+                $rootName = $parent->dfm_root_mstr ?: $rootName;
+            }
+        }
+
         $stored = DMSFolderMstr::create([
-            'p_u_username' => $this->getAliasFolderbyAuthor($request->p_u_username, 'user'),
+            'p_u_username' => $this->getAliasFolderbyAuthor($ownerUsername, 'user'),
             'dfm_folder_name' => $request->dfm_folder_name,
             'dfm_parent_id' => $request->dfm_parent_id,
-            'dfm_root_mstr' => $request->dfm_root_mstr,
+            'dfm_root_mstr' => $rootName,
         ]);
 
         $data = DMSFolderMstr::where('id', $stored->id)->with('parentFolders')->first()->toArray();
@@ -66,7 +88,7 @@ class FolderController extends BaseController
             );
         }
         try {
-            $createRealFolder = $this->createNewFolder($this->getAliasFolderbyAuthor($request->p_u_username, 'user'), $this->pathCreator($data), $request->dfm_root_mstr);
+            $createRealFolder = $this->createNewFolder($this->getAliasFolderbyAuthor($ownerUsername, 'user'), $this->pathCreator($data), $rootName);
             return $this->handleResponse([
                 'stored' => $stored,
                 'store_real_folder' => $createRealFolder
@@ -316,12 +338,25 @@ class FolderController extends BaseController
     public function destroy(Request $request, $id)
     {
         $splitID = explode(",", base64_decode($id));
+
+        // Never delete a folder the caller only has read access to.
+        foreach ($splitID as $folderId) {
+            $folder = DMSFolderMstr::find($folderId);
+
+            if (
+                $folder && $request->header('username')
+                && !$this->canModifyFolder($folder, $request->header('username'))
+            ) {
+                return $this->handleError('You do not have write access to this shared folder.', [], 403);
+            }
+        }
+
         $data = DMSFolderMstr::whereIn('id', $splitID)->with('parentFolders')->get()->toArray();
 
         $deleteRealFolder = [];
         foreach ($data as $key => $value) {
             $delete = $this->deleteFolder(
-                $request->header('username'), 
+                $value['p_u_username'],
                 $this->pathCreator($value), 
                 $value['dfm_root_mstr']
             );
