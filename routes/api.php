@@ -169,6 +169,7 @@ Route::group(['prefix' => 'fpmanager'], function () {
 
     // Page/post activity (visits from email links and direct access).
     Route::post('pageVisits', [PageVisitController::class, 'index']);
+    Route::post('pageVisits/export', [PageVisitController::class, 'export']);
     Route::post('pageVisits/deleteBulk', [PageVisitController::class, 'destroyBulk']);
     Route::delete('pageVisits/{id}', [PageVisitController::class, 'destroy']);
 });
