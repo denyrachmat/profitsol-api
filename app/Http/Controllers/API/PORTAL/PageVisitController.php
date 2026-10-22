@@ -393,13 +393,42 @@ class PageVisitController extends BaseController
     private function resolveUsername(Request $request): ?string
     {
         $username = trim((string) ($request->header('username') ?: $request->input('username', '')));
+
+        // Email-link clicks are anonymous (no session/header); fall back to the
+        // signed recipient identity embedded in the link.
+        if ($username === '') {
+            $username = $this->resolveSignedIdentity($request);
+        }
+
         if ($username === '') {
             return null;
         }
 
-        return User::where('username', $username)->exists()
-            ? mb_substr($username, 0, 255)
-            : null;
+        $user = User::where('username', $username)->first();
+
+        if (!$user && str_contains($username, '@')) {
+            $user = User::where('email', $username)->first();
+        }
+
+        return $user ? mb_substr($user->username, 0, 255) : null;
+    }
+
+    /**
+     * Identity from `for` + `sig` (HMAC of the identity with the app key),
+     * added to notification links so a click can be attributed to a recipient.
+     */
+    private function resolveSignedIdentity(Request $request): string
+    {
+        $identity = trim((string) ($request->query('for') ?: $request->input('for', '')));
+        $signature = (string) ($request->query('sig') ?: $request->input('sig', ''));
+
+        if ($identity === '' || $signature === '') {
+            return '';
+        }
+
+        $expected = hash_hmac('sha256', strtolower($identity), (string) config('app.key'));
+
+        return hash_equals($expected, $signature) ? $identity : '';
     }
 
     private function resolveSource(Request $request): string

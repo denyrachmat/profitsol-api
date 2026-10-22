@@ -934,6 +934,18 @@ class FrontPageController extends BaseController
                 $postLink .= (Str::contains($postLink, '?') ? '&' : '?') . 'src=email';
 
                 foreach ($getListActiveUsers as $keyUser => $valueUser) {
+                    // Signed identity so the visit log can attribute an email
+                    // click to its recipient instead of "Guest".
+                    $recipientLink = $postLink;
+                    $identity = trim((string) ($valueUser['username'] ?? ''));
+                    if ($identity === '') {
+                        $identity = trim((string) ($valueUser['email'] ?? ''));
+                    }
+                    if ($identity !== '') {
+                        $recipientLink .= '&for=' . rawurlencode($identity)
+                            . '&sig=' . rawurlencode(hash_hmac('sha256', strtolower($identity), (string) config('app.key')));
+                    }
+
                     notifSentQueue::dispatch(
                         $dataForm['p_u_username'],
                         $valueUser['username'],
@@ -944,7 +956,7 @@ class FrontPageController extends BaseController
                         null,
                         'post',
                         'email',
-                        $postLink,
+                        $recipientLink,
                         '',
                         '',
                         $request->graph ?? null,
