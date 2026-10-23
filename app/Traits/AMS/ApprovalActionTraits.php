@@ -239,8 +239,11 @@ trait ApprovalActionTraits
         $hist = [];
         $getfirstOrder = $checkLatestOrder;
         $lastSentOrder = null; // order of the last step we sent, to stop the cascade
+        // Map rows are not guaranteed to be stored grouped by order; walk them
+        // sorted so a parallel approver added later still gets notified.
+        $detList = collect($dataMaster->det)->sortBy('amsmd_order')->values();
         // logger($dataMaster->det);
-        foreach ($dataMaster->det as $keyDet => $valueDet) {
+        foreach ($detList as $keyDet => $valueDet) {
             // Only send one order at a time: once we've pushed a higher order's
             // notification out, do NOT pre-notify subsequent orders — they wait
             // until the current order is approved (handled by the approve path).
