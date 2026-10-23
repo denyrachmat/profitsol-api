@@ -402,19 +402,41 @@ class SyncCirTentoOldDMS implements ShouldQueue
         $client = new Client(['timeout' => 180, 'connect_timeout' => 15]);
         try {
             $getModelList = $this->generateDocument($ten);
-            $model = $getModelList['model'];
+            // The supplier extracted from the HTM/DB is not always the one the
+            // TEN targets (e.g. item master gives "DUM" while the imported TEN
+            // says "SMT"). Union both so a mapped supplier is never skipped.
+            $model = array_values(array_unique(array_filter(array_merge(
+                $getModelList['model'] ?? [],
+                $this->data['model'] ?? []
+            ))));
             $sch = empty($getModelList['exec_sch']) ? '-' : $getModelList['exec_sch'];
             $reason = empty($getModelList['reason']) ? '-' : $getModelList['reason'];
             $content = $getModelList['content'];
 
             if (!empty($model) && !empty($sch) && !empty($reason) && !empty($content)) {
+                $registeredModels = $getModelList['registered_model'] ?? [];
+                if ($registeredModels instanceof \Illuminate\Support\Collection) {
+                    $registeredModels = $registeredModels->toArray();
+                }
+                if (count($registeredModels) === 0) {
+                    // Fall back to the models parsed from the HTM/master data so
+                    // the approval mail never shows an empty affected-model table.
+                    $registeredModels = array_map(function ($row) {
+                        return [
+                            'MITM_ITMCD' => $row['MDLCD'] ?? '',
+                            'MITM_ITMD1' => $row['DESC'] ?? '',
+                            'MITM_SPTNO' => $row['PARTNO'] ?? '',
+                        ];
+                    }, $getModelList['list_model'] ?? []);
+                }
+
                 $payloadJson = json_encode([
                     'dfm_id' => 5149,
                     'ten_no' => $dataMstr->CIRTEN_NO,
                     'dfm_root_mstr' => 'root_dms',
                     'p_u_username' => $username,
                     'subject' => $getModelList['subject'],
-                    'models' => $getModelList['registered_model'],
+                    'models' => $registeredModels,
                     'excel_update_date' => $getTenlistData->CTT_EXCUPDT,
                     'email_date' => $getTenlistData->CTT_EMLDT,
                     'item_update_date' => $getTenlistData->CTT_ITMUPDT,
@@ -495,6 +517,22 @@ class SyncCirTentoOldDMS implements ShouldQueue
 
                     $uploadResult[] = $res->getBody();
                     logger()->info("SyncCirTentoOldDMS approveAction OK | ten=$ten | amsm_id=$flagAMS | status={$res->getStatusCode()} | body=" . (string) $res->getBody());
+                }
+
+                if (count($uploadResult) === 0) {
+                    logger()->warning("SyncCirTentoOldDMS no AMS approval sent, no mapped supplier | ten=$ten | model=" . json_encode($model));
+
+                    Redis::publish('portalv2', json_encode([
+                        'app' => 'cirten',
+                        'message' => 'TEN ' . $this->data['ten'] . ' : supplier ' . implode(', ', $model) . ' has no AMS approval mapping, approval NOT sent !',
+                        'type' => 'red',
+                        'status' => 'failed',
+                        'data' => [
+                            'secTenNo' => $this->secTenNo ?: ($this->data['ten'] ?? ''),
+                        ]
+                    ]));
+
+                    return;
                 }
 
                 CircularTenMstr::where('CIRTEN_TENIEI', $ten)->update([
