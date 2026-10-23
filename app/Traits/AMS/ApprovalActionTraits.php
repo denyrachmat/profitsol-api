@@ -80,6 +80,7 @@ trait ApprovalActionTraits
 
                     if (!empty($useTokenCheckRunning)) {
                         $runningToken = [];
+                        $runningApprovals = [];
                         foreach ($useTokenCheckRunning as $keyTokenCheck => $valueTokenCheck) {
                             $dataSent = $valueTokenCheck['hist'];
                             foreach (array_values($dataSent) as $keySent => $valueSent) {
@@ -94,18 +95,65 @@ trait ApprovalActionTraits
                                     if (is_array($checkJSON) && array_key_exists($getParam->msgkey, $checkJSON)
                                         && $getParam->data->{$getParam->msgkey} == $checkJSON[$getParam->msgkey]) {
                                         $runningToken[] = $checkJSON[$getParam->msgkey];
+                                        $runningApprovals[] = [
+                                            'token' => $valueTokenCheck['amstd_token'],
+                                            'key' => $checkJSON[$getParam->msgkey],
+                                        ];
                                     }
                                 }
                             }
                         }
 
                         if (count($runningToken) > 0) {
-                            DB::rollBack();
-                            return $this->handleError('you already send this Approval, please check again your data.', [
-                                'runningToken' => $runningToken,
-                                'token' => $useTokenTest->amstd_token,
-                                'useTokenCheckRunning' => $useTokenCheckRunning
-                            ]);
+                            $firstOrder = (int) $dataMaster->det->min('amsmd_order');
+                            $blocked = [];
+
+                            foreach (array_values(array_unique(array_column($runningApprovals, 'token'))) as $runningTok) {
+                                $histRows = ApprovalHistDetail::where('amstd_token', $runningTok)->get();
+
+                                // Resolve the notified order straight from the map so a
+                                // row whose sender is not the approver still counts.
+                                $orderByDet = ApprovalMapDetail::whereIn('id', $histRows->pluck('amsmd_id')->filter()->unique()->all())
+                                    ->pluck('amsmd_order', 'id');
+
+                                // A re-send is only allowed while the request is still
+                                // waiting on the FIRST step: nothing has been approved
+                                // or rejected and no higher order was notified yet.
+                                $stillFirstStep = $histRows->isNotEmpty()
+                                    && $histRows->every(function ($h) {
+                                        return in_array($h->amshd_stat, ['sent', 'receive'], true);
+                                    })
+                                    && (int) $histRows->max(function ($h) use ($orderByDet) {
+                                        return (int) ($orderByDet[$h->amsmd_id] ?? 0);
+                                    }) === $firstOrder;
+
+                                if (!$stillFirstStep) {
+                                    $blocked[] = $runningTok;
+                                    continue;
+                                }
+
+                                $histIds = $histRows->pluck('id')->all();
+
+                                ApprovalAttachHist::whereIn('amshd_id', $histIds)->delete();
+                                ApprovalHistDetail::whereIn('id', $histIds)->forceDelete();
+
+                                logger()->info('Approval resend: removed untouched first-step notification', [
+                                    'amsm_id' => $request->amsm_id,
+                                    'msgkey' => $request->msgkey,
+                                    'key' => $runningApprovals[0]['key'] ?? null,
+                                    'token' => $runningTok,
+                                    'deleted' => $histIds,
+                                ]);
+                            }
+
+                            if (count($blocked) > 0) {
+                                DB::rollBack();
+                                return $this->handleError('you already send this Approval, please check again your data.', [
+                                    'runningToken' => $runningToken,
+                                    'token' => $useTokenTest->amstd_token,
+                                    'useTokenCheckRunning' => $useTokenCheckRunning
+                                ]);
+                            }
                         }
                         $useToken = $useTokenTest->amstd_token;
                     } else {
@@ -169,7 +217,7 @@ trait ApprovalActionTraits
                     }
                 }
 
-                if ($request->has('msgkey') && !empty($request->msgkey)) {
+                if ($request->has('msgkey') && !empty($request->msgkey) && array_key_exists($request->msgkey, $checkJSON)) {
                     $keyRequest = $checkJSON[$request->msgkey];
                     $cekHist = ApprovalHistDetail::where('amsm_id', $request->amsm_id)->where('amshd_paramstore', 'like', "%" . $keyRequest . "%")->first();
 

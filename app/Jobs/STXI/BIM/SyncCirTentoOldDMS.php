@@ -448,6 +448,7 @@ class SyncCirTentoOldDMS implements ShouldQueue
                 }
 
                 $uploadResult = [];
+                $approvalSent = 0;
                 foreach ($model as $keyModel => $valueModel) {
                     if ($valueModel == 'SMT') {
                         $flagAMS = 2;
@@ -515,11 +516,23 @@ class SyncCirTentoOldDMS implements ShouldQueue
                         ]
                     ]);
 
-                    $uploadResult[] = $res->getBody();
-                    logger()->info("SyncCirTentoOldDMS approveAction OK | ten=$ten | amsm_id=$flagAMS | status={$res->getStatusCode()} | body=" . (string) $res->getBody());
+                    $body = (string) $res->getBody();
+                    $approvalSent++;
+
+                    // Keep only real DMS document ids: CIRTEN_DMS_DOC_ID is read
+                    // back as a single doc_id against dms_doc_mstr.
+                    $decodedBody = json_decode($body, true);
+                    foreach ((array) ($decodedBody['data']['attch'] ?? []) as $attch) {
+                        if (!empty($attch['amaad_dl_link'])
+                            && preg_match('/documents\/(\d+)/', $attch['amaad_dl_link'], $matchDoc)) {
+                            $uploadResult[] = $matchDoc[1];
+                        }
+                    }
+
+                    logger()->info("SyncCirTentoOldDMS approveAction OK | ten=$ten | amsm_id=$flagAMS | status={$res->getStatusCode()} | body=$body");
                 }
 
-                if (count($uploadResult) === 0) {
+                if ($approvalSent === 0) {
                     logger()->warning("SyncCirTentoOldDMS no AMS approval sent, no mapped supplier | ten=$ten | model=" . json_encode($model));
 
                     Redis::publish('portalv2', json_encode([
@@ -535,9 +548,15 @@ class SyncCirTentoOldDMS implements ShouldQueue
                     return;
                 }
 
-                CircularTenMstr::where('CIRTEN_TENIEI', $ten)->update([
-                    'CIRTEN_DMS_DOC_ID' => json_encode($uploadResult)
-                ]);
+                $uploadResult = array_values(array_unique($uploadResult));
+
+                if (count($uploadResult) > 0) {
+                    CircularTenMstr::where('CIRTEN_TENIEI', $ten)->update([
+                        'CIRTEN_DMS_DOC_ID' => json_encode($uploadResult)
+                    ]);
+                } else {
+                    logger()->warning("SyncCirTentoOldDMS approval sent but no DMS doc id returned, keeping CIRTEN_DMS_DOC_ID untouched | ten=$ten");
+                }
 
                 logger()->info("SyncCirTentoOldDMS finished OK, notifications sent | ten=$ten | uploadResult=" . json_encode($uploadResult));
 
@@ -596,7 +615,7 @@ class SyncCirTentoOldDMS implements ShouldQueue
 
             Redis::publish('portalv2', json_encode([
                 'app' => 'cirten',
-                'message' => 'IEI TEN => '.$ten. ' & SEC TEN => ' . $this->data['ten'] . ' : sync failed server (' . ($responseBodyAsString->message ?? $rawBody) . ')',
+                'message' => 'IEI TEN => '.$ten. ' & SEC TEN => ' . ($this->secTenNo ?: $this->data['ten']) . ' : sync failed server (' . ($responseBodyAsString->message ?? $rawBody) . ')',
                 'type' => 'red',
                 'status' => 'failed',
                 'data' => [
@@ -608,11 +627,9 @@ class SyncCirTentoOldDMS implements ShouldQueue
 
 
             if (isset($responseBodyAsString->message) && str_contains($responseBodyAsString->message, 'already submited')) {
-                logger()->warning("SyncCirTentoOldDMS duplicate submission detected, wiping CIRTEN_DMS_DOC_ID with empty result | ten=$ten");
-
-                CircularTenMstr::where('CIRTEN_TENIEI', $ten)->update([
-                    'CIRTEN_DMS_DOC_ID' => json_encode($uploadResult ?? [])
-                ]);
+                // Never wipe an existing CIRTEN_DMS_DOC_ID here: the approval is
+                // already past its first step, so the stored document is still valid.
+                logger()->warning("SyncCirTentoOldDMS duplicate submission rejected (approval already progressed) | ten=$ten");
             }
         }
     }
