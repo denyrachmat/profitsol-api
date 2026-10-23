@@ -25,6 +25,8 @@ class SyncCirTentoOldDMS implements ShouldQueue
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
     public $data;
+
+    protected $secTenNo;
     /**
      * Create a new job instance.
      */
@@ -38,20 +40,38 @@ class SyncCirTentoOldDMS implements ShouldQueue
      */
     public function handle(): void
     {
+        $ten = $this->data['ten'] ?? '';
+        $this->secTenNo = CircularTenMstr::where('CIRTEN_TENIEI', $ten)->value('CIRTEN_NO') ?: $ten;
+
+        logger()->info("SyncCirTentoOldDMS job started | ten={$ten} | secTen={$this->secTenNo} | data=" . json_encode($this->data));
         try {
             if (isset($this->data['username']) && !empty($this->data['username'])) {
-                $this->sendToDMSNew($this->data['ten'], $this->data['mail_date'], $this->data['username']);
+                logger()->info("SyncCirTentoOldDMS using sendToDMSNew | ten={$ten} | user={$this->data['username']}");
+                $this->sendToDMSNew($ten, $this->data['mail_date'], $this->data['username']);
             } else {
-                $this->sendToDMS($this->data['ten'], $this->data['mail_date']);
+                logger()->info("SyncCirTentoOldDMS username EMPTY, falling back to sendToDMS (old DMS flow, no AMS approval!) | ten={$ten}");
+                $this->sendToDMS($ten, $this->data['mail_date']);
             }
         } catch (ClientException $e) {
             Redis::publish('portalv2', json_encode([
                 'app' => 'cirten',
-                'message' => 'TEN ' . $this->data['ten'] . ' : sync failed server (' . $e->getMessage() . ')',
+                'message' => 'TEN ' . $ten . ' : sync failed server (' . $e->getMessage() . ')',
                 'type' => 'red',
                 'status' => 'failed',
                 'data' => [
-                    'secTenNo' => $this->data['ten'],
+                    'secTenNo' => $this->secTenNo ?: $ten,
+                ]
+            ]));
+        } catch (\Throwable $e) {
+            logger()->error("SyncCirTentoOldDMS FATAL | ten={$ten} | " . get_class($e) . ': ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
+
+            Redis::publish('portalv2', json_encode([
+                'app' => 'cirten',
+                'message' => 'TEN ' . $ten . ' : sync failed (' . get_class($e) . ' : ' . $e->getMessage() . ')',
+                'type' => 'red',
+                'status' => 'failed',
+                'data' => [
+                    'secTenNo' => $this->secTenNo ?: $ten,
                 ]
             ]));
         }
@@ -62,6 +82,11 @@ class SyncCirTentoOldDMS implements ShouldQueue
     public function generateDocument($ten, $isExport = false)
     {
         $data = CircularTenMstr::where('CIRTEN_TENIEI', $ten)->first();
+
+        if (empty($data)) {
+            throw new \RuntimeException("Circular TEN {$ten} not found in CircularTenMstr");
+        }
+
         $files = '';
         $filesData = Storage::disk('local')->files('public/circular_ten/' . $ten);
 
@@ -262,7 +287,7 @@ class SyncCirTentoOldDMS implements ShouldQueue
                             'status' => 'success',
                             'check' => $resApproveDoc,
                             'data' => [
-                                'secTenNo' => $this->data['ten'],
+                                'secTenNo' => $this->secTenNo ?: ($this->data['ten'] ?? ''),
                             ]
                         ]));
                     } else {
@@ -288,7 +313,7 @@ class SyncCirTentoOldDMS implements ShouldQueue
                             'app' => 'cirten',
                             'message' => $initMsg,
                             'data' => [
-                                'secTenNo' => $this->data['ten'],
+                                'secTenNo' => $this->secTenNo ?: ($this->data['ten'] ?? ''),
                                 'model' => $model,
                                 'sch' => $sch,
                                 'reason' => $reason,
@@ -305,7 +330,7 @@ class SyncCirTentoOldDMS implements ShouldQueue
                         'type' => 'red',
                         'status' => 'failed',
                         'data' => [
-                            'secTenNo' => $this->data['ten'],
+                            'secTenNo' => $this->secTenNo ?: ($this->data['ten'] ?? ''),
                         ]
                     ]));
                 }
@@ -324,7 +349,7 @@ class SyncCirTentoOldDMS implements ShouldQueue
                     'type' => 'green',
                     'status' => 'success',
                     'data' => [
-                        'secTenNo' => $this->data['ten'],
+                        'secTenNo' => $this->secTenNo ?: ($this->data['ten'] ?? ''),
                     ]
                 ]));
             }
@@ -335,7 +360,7 @@ class SyncCirTentoOldDMS implements ShouldQueue
                 'type' => 'red',
                 'status' => 'failed',
                 'data' => [
-                    'secTenNo' => $this->data['ten'],
+                    'secTenNo' => $this->secTenNo ?: ($this->data['ten'] ?? ''),
                 ]
             ]));
         }
@@ -346,6 +371,11 @@ class SyncCirTentoOldDMS implements ShouldQueue
         logger('send to dms new');
         // Upload PDF to DMS
         $dataMstr = CircularTenMstr::where('CIRTEN_TENIEI', $ten)->first();
+
+        if (empty($dataMstr)) {
+            throw new \RuntimeException("Circular TEN {$ten} not found in CircularTenMstr");
+        }
+
         $pdf = $this->generateDocument($ten, true);
         Storage::disk('local')->put('/public/circular_ten/' . $ten . '/' . $dataMstr->CIRTEN_NO . '-AUTOGEN-COVER.pdf', $pdf);
 
@@ -353,6 +383,10 @@ class SyncCirTentoOldDMS implements ShouldQueue
         $pathFile = str_replace(' ', '%20', $pathFile);
 
         $getTenlistData = CircularTenList::where('CTT_IEITENNO', $ten)->with('models')->first();
+
+        if (empty($getTenlistData)) {
+            throw new \RuntimeException("Circular TEN list {$ten} not found in CircularTenList");
+        }
         // $cekData = DB::connection('sqlsrv_dms_old')->table('dms_doc_mstr')->where('doc_real_name', $ten . '.pdf')->first();
 
         $client = new Client();
@@ -373,8 +407,11 @@ class SyncCirTentoOldDMS implements ShouldQueue
                     } elseif ($valueModel == 'VST') {
                         $flagAMS = 4;
                     } else {
+                        logger()->info("SyncCirTentoOldDMS model not mapped to AMS (skipped) | ten=$ten | model=$valueModel");
                         continue;
                     }
+
+                    logger()->info("SyncCirTentoOldDMS POST approveAction start | ten=$ten | ten_no={$dataMstr->CIRTEN_NO} | amsm_id=$flagAMS | user=$username");
 
                     $res = $client->request('POST', 'http://192.168.100.32/api/ams/approveAction', [
                         'multipart' => [
@@ -441,11 +478,14 @@ class SyncCirTentoOldDMS implements ShouldQueue
                     ]);
 
                     $uploadResult[] = $res->getBody();
+                    logger()->info("SyncCirTentoOldDMS approveAction OK | ten=$ten | amsm_id=$flagAMS | status={$res->getStatusCode()} | body=" . (string) $res->getBody());
                 }
 
                 CircularTenMstr::where('CIRTEN_TENIEI', $ten)->update([
                     'CIRTEN_DMS_DOC_ID' => json_encode($uploadResult)
                 ]);
+
+                logger()->info("SyncCirTentoOldDMS finished OK, notifications sent | ten=$ten | uploadResult=" . json_encode($uploadResult));
 
                 Redis::publish('portalv2', json_encode([
                     'app' => 'cirten',
@@ -454,7 +494,7 @@ class SyncCirTentoOldDMS implements ShouldQueue
                     'status' => 'success',
                     'check' => $uploadResult,
                     'data' => [
-                        'secTenNo' => $this->data['ten'],
+                        'secTenNo' => $this->secTenNo ?: ($this->data['ten'] ?? ''),
                     ]
                 ]));
             } else {
@@ -476,11 +516,13 @@ class SyncCirTentoOldDMS implements ShouldQueue
                     $initMsg .= '<br>Content on Excel not found !!';
                 }
 
+                logger()->info("SyncCirTentoOldDMS incomplete data, NO approval sent | ten=$ten | msg=$initMsg | extracted=" . json_encode($getModelList));
+
                 Redis::publish('portalv2', json_encode([
                     'app' => 'cirten',
                     'message' => $initMsg,
                     'data' => [
-                        'secTenNo' => $this->data['ten'],
+                        'secTenNo' => $this->secTenNo ?: ($this->data['ten'] ?? ''),
                         'model' => $model,
                         'sch' => $sch,
                         'reason' => $reason,
@@ -493,23 +535,29 @@ class SyncCirTentoOldDMS implements ShouldQueue
             }
         } catch (ClientException $e) {
             $response = $e->getResponse();
-            $responseBodyAsString = json_decode($response->getBody()->getContents());
+            $rawBody = (string) $response->getBody();
+            $responseBodyAsString = json_decode($rawBody);
+
+            logger()->error("SyncCirTentoOldDMS approveAction FAILED | ten=$ten | HTTP={$response->getStatusCode()} | rawBody=$rawBody | uploadResultSoFar=" . json_encode($uploadResult ?? []));
+
             Redis::publish('portalv2', json_encode([
                 'app' => 'cirten',
-                'message' => 'IEI TEN => '.$ten. ' & SEC TEN => ' . $this->data['ten'] . ' : sync failed server (' . $responseBodyAsString->message . ')',
+                'message' => 'IEI TEN => '.$ten. ' & SEC TEN => ' . $this->data['ten'] . ' : sync failed server (' . ($responseBodyAsString->message ?? $rawBody) . ')',
                 'type' => 'red',
                 'status' => 'failed',
                 'data' => [
-                    'secTenNo' => $this->data['ten'],
+                    'secTenNo' => $this->secTenNo ?: ($this->data['ten'] ?? ''),
                 ],
                 'cek' => $responseBodyAsString,
                 'dataGenerate' => $this->generateDocument($ten)
             ]));
 
 
-            if (str_contains($responseBodyAsString->message, 'already submited')) {
+            if (isset($responseBodyAsString->message) && str_contains($responseBodyAsString->message, 'already submited')) {
+                logger()->warning("SyncCirTentoOldDMS duplicate submission detected, wiping CIRTEN_DMS_DOC_ID with empty result | ten=$ten");
+
                 CircularTenMstr::where('CIRTEN_TENIEI', $ten)->update([
-                    'CIRTEN_DMS_DOC_ID' => json_encode($uploadResult)
+                    'CIRTEN_DMS_DOC_ID' => json_encode($uploadResult ?? [])
                 ]);
             }
         }
