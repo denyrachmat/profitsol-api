@@ -554,6 +554,19 @@ trait ApprovalActionTraits
                             $valueFiles->getClientOriginalName()
                         );
 
+                        // Never abort the whole approval when the attachment
+                        // storage is unreachable/misconfigured: the approval
+                        // history stays useful, the failure is logged.
+                        if (!is_array($storeDataCek) || empty($storeDataCek['data']) || !is_array($storeDataCek['data'])) {
+                            logger()->error('Approval attachment upload failed', [
+                                'aasd_id' => $valueAttch->aasd_id,
+                                'aats_id' => $valueAttch->id,
+                                'host' => $valueAttch->aats_host,
+                                'response' => $storeDataCek,
+                            ]);
+                            $storeDataCek = null;
+                        }
+
                         if ($storeDataCek) {
                             if ($request->has('downloadLinks') && count($request->downloadLinks) > 0) {
                                 $linkDownload = $request->downloadLinks[$keyFiles];
@@ -834,6 +847,14 @@ trait ApprovalActionTraits
             $responseBodyAsString = $response->getBody()->getContents();
             // logger(message: $responseBodyAsString);
             return json_decode($responseBodyAsString, true);
+        } catch (\Throwable $e) {
+            logger()->error('apiPointData failed', [
+                'url' => $url,
+                'method' => $method,
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
         }
     }
 

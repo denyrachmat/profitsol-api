@@ -68,9 +68,14 @@ class DocumentController extends BaseController
         }
 
         // Files must be persisted under the SAME owner identity folders use,
-        // otherwise the list query (which resolves the alias user) never finds
-        // them: upload reports success but the file never shows up.
-        $author = $this->getAliasFolderbyAuthor($req->header('username'), 'user');
+        // otherwise the list query (which resolves the alias
+        // user) never finds
+        // them: upload reports success but the file never
+        // shows up. Server-to-server callers (e.g. AMS approval attachments)
+        // send the identity as a form field instead of the `username` header.
+        $identity = $req->header('username')
+            ?: ($req->input('p_u_username') ?: $req->input('username'));
+        $author = $this->getAliasFolderbyAuthor($identity, 'user');
 
         // Root must be stored as NULL, not "0"/0 (folder creation does the same).
         $dfmId = $req->dfm_id;
@@ -222,7 +227,7 @@ class DocumentController extends BaseController
             $storeRealFile = $this->uploadFiles(
                 $author,
                 $folderPath,
-                $this->getAliasFolderbyAuthor($req->header('username'), 'source') == 1
+                $this->getAliasFolderbyAuthor($identity, 'source') == 1
                 ? $req->file->getClientOriginalName()
                 : $fileNameFormat,
                 file_get_contents($req->file),
