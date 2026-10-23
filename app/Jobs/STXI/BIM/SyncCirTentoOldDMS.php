@@ -399,7 +399,7 @@ class SyncCirTentoOldDMS implements ShouldQueue
         }
         // $cekData = DB::connection('sqlsrv_dms_old')->table('dms_doc_mstr')->where('doc_real_name', $ten . '.pdf')->first();
 
-        $client = new Client();
+        $client = new Client(['timeout' => 180, 'connect_timeout' => 15]);
         try {
             $getModelList = $this->generateDocument($ten);
             $model = $getModelList['model'];
@@ -423,7 +423,7 @@ class SyncCirTentoOldDMS implements ShouldQueue
 
                     logger()->info("SyncCirTentoOldDMS POST approveAction start | ten=$ten | ten_no={$dataMstr->CIRTEN_NO} | amsm_id=$flagAMS | user=$username");
 
-                    $res = $client->request('POST', 'http://192.168.100.32/api/ams/approveAction', [
+                    $res = $client->request('POST', 'https://api.sumitronics-indonesia.com/api/ams/approveAction', [
                         'multipart' => [
                             [
                                 'name' => 'username',
@@ -475,7 +475,7 @@ class SyncCirTentoOldDMS implements ShouldQueue
                                 'name' => 'downloadLinks[]',
                                 'contents' => json_encode([
                                     'method' => 'get',
-                                    'url' => 'http://192.168.100.32/api/dms/documents/{{$id}}',
+                                    'url' => 'https://api.sumitronics-indonesia.com/api/dms/documents/{{$id}}',
                                 ]),
                                 'headers' => ['Content-Type' => 'application/json']
                             ],
