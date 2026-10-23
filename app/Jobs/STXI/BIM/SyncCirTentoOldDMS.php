@@ -408,6 +408,23 @@ class SyncCirTentoOldDMS implements ShouldQueue
             $content = $getModelList['content'];
 
             if (!empty($model) && !empty($sch) && !empty($reason) && !empty($content)) {
+                $payloadJson = json_encode([
+                    'dfm_id' => 5149,
+                    'ten_no' => $dataMstr->CIRTEN_NO,
+                    'dfm_root_mstr' => 'root_dms',
+                    'p_u_username' => $username,
+                    'subject' => $getModelList['subject'],
+                    'models' => $getModelList['registered_model'],
+                    'excel_update_date' => $getTenlistData->CTT_EXCUPDT,
+                    'email_date' => $getTenlistData->CTT_EMLDT,
+                    'item_update_date' => $getTenlistData->CTT_ITMUPDT,
+                    'bom_update_date' => $getTenlistData->CTT_BOMUPDT,
+                ], JSON_INVALID_UTF8_SUBSTITUTE);
+
+                if ($payloadJson === false) {
+                    throw new \RuntimeException('Failed to encode CIRTEN approval payload: ' . json_last_error_msg());
+                }
+
                 $uploadResult = [];
                 foreach ($model as $keyModel => $valueModel) {
                     if ($valueModel == 'SMT') {
@@ -452,18 +469,7 @@ class SyncCirTentoOldDMS implements ShouldQueue
                             ],
                             [
                                 'name' => 'data',
-                                'contents' => json_encode([
-                                    'dfm_id' => 5149,
-                                    'ten_no' => $dataMstr->CIRTEN_NO,
-                                    'dfm_root_mstr' => 'root_dms',
-                                    'p_u_username' => $username,
-                                    'subject' => $getModelList['subject'],
-                                    'models' => $getModelList['registered_model'],
-                                    'excel_update_date' => $getTenlistData->CTT_EXCUPDT,
-                                    'email_date' => $getTenlistData->CTT_EMLDT,
-                                    'item_update_date' => $getTenlistData->CTT_ITMUPDT,
-                                    'bom_update_date' => $getTenlistData->CTT_BOMUPDT,
-                                ]),
+                                'contents' => $payloadJson,
                                 'headers' => ['Content-Type' => 'application/json']
                             ],
                             [

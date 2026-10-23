@@ -140,6 +140,16 @@ trait ApprovalActionTraits
         if (count($listVariable) > 0) {
             if ($request->has('data')) {
                 $checkJSON = is_string($request->data) ? json_decode($request->data, true) : $request->data;
+
+                // A malformed/empty JSON body used to blow up on array_keys()
+                // below with a 500, hiding the real cause from the caller.
+                if (!is_array($checkJSON)) {
+                    DB::rollBack();
+                    return $this->handleError('Invalid data payload on request !!', [
+                        'json_error' => is_string($request->data) ? json_last_error_msg() : gettype($request->data),
+                    ]);
+                }
+
                 $checkFil = array_values(array_filter($listVariable, function ($f) use ($request, $checkJSON) {
                     return !in_array($f, array_keys($checkJSON));
                 }));
