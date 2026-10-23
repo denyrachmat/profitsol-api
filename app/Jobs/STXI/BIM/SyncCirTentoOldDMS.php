@@ -79,6 +79,17 @@ class SyncCirTentoOldDMS implements ShouldQueue
 
 
 
+    private function resolveCirtenPdfPath($ten, $fileName)
+    {
+        $localPath = storage_path('app/public/circular_ten/' . $ten . '/' . $fileName);
+
+        if (file_exists($localPath)) {
+            return $localPath;
+        }
+
+        return str_replace(' ', '%20', 'http://192.168.100.32/storage/circular_ten/' . $ten . '/' . $fileName);
+    }
+
     public function generateDocument($ten, $isExport = false)
     {
         $data = CircularTenMstr::where('CIRTEN_TENIEI', $ten)->first();
@@ -227,7 +238,7 @@ class SyncCirTentoOldDMS implements ShouldQueue
             $target_url = 'http://192.168.100.32:8081/stx_api/public/api/'; // Write your URL here
             // $pathFile = '../storage/app/public/circular_ten/' . $ten . '/' . $ten . '.pdf';
             // $pathFile = Storage::url('circular_ten/' . $ten . '/' . $ten . '.pdf');
-            $pathFile = 'http://192.168.100.32/storage/circular_ten/' . $ten . '/' . $ten . '.pdf';
+            $pathFile = $this->resolveCirtenPdfPath($ten, $ten . '.pdf');
 
             $cekData = DB::connection('sqlsrv_dms_old')->table('dms_doc_mstr')->where('doc_real_name', $ten . '.pdf')->first();
 
@@ -379,8 +390,7 @@ class SyncCirTentoOldDMS implements ShouldQueue
         $pdf = $this->generateDocument($ten, true);
         Storage::disk('local')->put('/public/circular_ten/' . $ten . '/' . $dataMstr->CIRTEN_NO . '-AUTOGEN-COVER.pdf', $pdf);
 
-        $pathFile = 'http://192.168.100.32/storage/circular_ten/' . $ten . '/' . $dataMstr->CIRTEN_NO . '-AUTOGEN-COVER.pdf';
-        $pathFile = str_replace(' ', '%20', $pathFile);
+        $pathFile = $this->resolveCirtenPdfPath($ten, $dataMstr->CIRTEN_NO . '-AUTOGEN-COVER.pdf');
 
         $getTenlistData = CircularTenList::where('CTT_IEITENNO', $ten)->with('models')->first();
 
