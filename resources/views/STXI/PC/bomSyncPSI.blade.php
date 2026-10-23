@@ -69,11 +69,11 @@
             @foreach ($data as $key => $value)
                 <tr>
                     <td class="tg-btxf">{{$key + 1}}</td>
-                    <td class="tg-btxf">{{$value['MODEL']}}</td>
-                    <td class="tg-btxf">{{$value['MODEL_DESC']}}</td>
-                    <td class="tg-btxf">{{$value['REVISION']}}</td>
-                    <td class="tg-btxf">{{$value['IEI_TEN_NO']}}</td>
-                    <td class="tg-btxf">{{$value['CHANGE_OVERVIEW']}}</td>
+                    <td class="tg-btxf">{{$value['MODEL'] ?? ''}}</td>
+                    <td class="tg-btxf">{{$value['MODEL_DESC'] ?? ''}}</td>
+                    <td class="tg-btxf">{{$value['REVISION'] ?? ''}}</td>
+                    <td class="tg-btxf">{{$value['IEI_TEN_NO'] ?? 'N/A'}}</td>
+                    <td class="tg-btxf">{{$value['CHANGE_OVERVIEW'] ?? ''}}</td>
                 </tr>
             @endforeach
         </tbody>

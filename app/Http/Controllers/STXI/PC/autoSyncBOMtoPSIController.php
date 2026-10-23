@@ -196,7 +196,10 @@ class autoSyncBOMtoPSIController extends Controller
             $proses = $this->syncBOMbyItem($value);
 
             // return $proses;
-            $dataSend[] = $proses['data'];
+            // $proses['data'] is already a list of model rows; merging keeps the
+            // payload flat (nesting it made the email template receive arrays
+            // without a MODEL key).
+            $dataSend = array_merge($dataSend, $proses['data'] ?? []);
             $hasil .= "Item : {{$value}} - {{$proses['message']}}<br>";
         }
 
