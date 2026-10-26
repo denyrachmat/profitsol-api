@@ -226,7 +226,7 @@ class SyncBarang implements ShouldQueue
                             'SPTNO' => $barangNotOnMega['TIPE'],
                             'UOM' => $barangNotOnMega['KODE SATUAN'],
                             'TTLQTY' => $barangNotOnMega['JUMLAH SATUAN'],
-                            'CURCD' => $this->header['KODE VALUTA'],
+                            'CURCD' => $this->header['KODE VALUTA'] ?? '',
                             'PRICE' => $barangNotOnMega['HARGA PENYERAHAN'] === 0
                                 ? round((float) $barangNotOnMega['CIF'] / (int) $barangNotOnMega['JUMLAH SATUAN'], 4)
                                 : round((float) $barangNotOnMega['HARGA PENYERAHAN'] / (int) $barangNotOnMega['JUMLAH SATUAN'], 4),
@@ -255,7 +255,7 @@ class SyncBarang implements ShouldQueue
                             'SPTNO' => $barangNotOnMega['TIPE'],
                             'UOM' => $barangNotOnMega['KODE SATUAN'],
                             'TTLQTY' => $barangNotOnMega['JUMLAH SATUAN'],
-                            'CURCD' => $this->header['KODE VALUTA'],
+                            'CURCD' => $this->header['KODE VALUTA'] ?? '',
                             'PRICE' => $barangNotOnMega['HARGA PENYERAHAN'] === 0
                                 ? round((float) $barangNotOnMega['CIF'] / (int) $barangNotOnMega['JUMLAH SATUAN'], 4)
                                 : round((float) $barangNotOnMega['HARGA PENYERAHAN'] / (int) $barangNotOnMega['JUMLAH SATUAN'], 4),
@@ -301,8 +301,8 @@ class SyncBarang implements ShouldQueue
                     $docno = $this->mode === 'export_only' && $firstItem !== null ? $firstItem->DOCNO : '';
 
                     $jumlahSatuan = (int) ($barang['JUMLAH SATUAN'] ?? 0);
-                    $cif = (float) $barang['CIF'];
-                    $hargaPenyerahan = (float) $barang['HARGA PENYERAHAN'];
+                    $cif = (float) ($barang['CIF'] ?? 0);
+                    $hargaPenyerahan = (float) ($barang['HARGA PENYERAHAN'] ?? 0);
                     $price = $hargaPenyerahan == 0
                         ? round($jumlahSatuan != 0 ? $cif / $jumlahSatuan : $cif, 4)
                         : round($jumlahSatuan != 0 ? $hargaPenyerahan / $jumlahSatuan : $hargaPenyerahan, 4);
@@ -325,7 +325,7 @@ class SyncBarang implements ShouldQueue
                             'SPTNO' => $barang['TIPE'],
                             'UOM' => $barang['KODE SATUAN'],
                             'TTLQTY' => $barang['JUMLAH SATUAN'],
-                            'CURCD' => $this->header['KODE VALUTA'],
+                            'CURCD' => $this->header['KODE VALUTA'] ?? '',
                             'PRICE' => $price,
                             'TTLAMOUNT' => round((float) $barang['HARGA PENYERAHAN'], 4) == 0
                                 ? round((float) $barang['CIF'], 4)
@@ -334,7 +334,7 @@ class SyncBarang implements ShouldQueue
                             'SUPNM' => $this->dataTemp['SUPPL'] ?? null,
                             'PENGIRIM' => $this->dataTemp['PENGIRIM'] ?? null,
                             'WMSLOC' => $wmsLoc ? $wmsLoc->WMSLOC : '',
-                            'HSCODE' => $barang['HS']
+                            'HSCODE' => $barang['HS'] ?? ''
                         ];
                     } else {
                         $processedBarang[] = [
@@ -352,7 +352,7 @@ class SyncBarang implements ShouldQueue
                             'SPTNO' => $barang['TIPE'],
                             'UOM' => $barang['KODE SATUAN'],
                             'TTLQTY' => $barang['JUMLAH SATUAN'],
-                            'CURCD' => $this->header['KODE VALUTA'],
+                            'CURCD' => $this->header['KODE VALUTA'] ?? '',
                             'PRICE' => $price,
                             'TTLAMOUNT' => round((float) $barang['HARGA PENYERAHAN'], 4) == 0
                                 ? round((float) $barang['CIF'], 4)
@@ -360,7 +360,7 @@ class SyncBarang implements ShouldQueue
                             'TAXINV' => '',
                             'CUSNM' => $this->dataTemp['PENERIMA'],
                             'WMSLOC' => $wmsLoc ? $wmsLoc->WMSLOC : '',
-                            'HSCODE' => $barang['HS'],
+                            'HSCODE' => $barang['HS'] ?? '',
                             'LUPDT' => now(),
                             'BC33DOCNO' => '',
                             'BC33DOCDT' => '',
@@ -396,7 +396,7 @@ class SyncBarang implements ShouldQueue
                 }
             }
 
-            $this->sendNotification($processedBarang, $processedBarang[0] ?? null, 'Cannot found data on mega, use Ceisa Export processing, processing data.', true, count($processedBarang), true);
+            $this->sendNotification($processedBarang, $processedBarang[0] ?? null, 'Cannot found data on mega, use Ceisa Export processing, processing data.', true, count($processedBarang), false);
 
             // Sync data ke table document
             SyncDocument::dispatch($this->header, $this->typeBC, $this->dataTemp, [
@@ -405,14 +405,19 @@ class SyncBarang implements ShouldQueue
                 'processed' => count($processedBarang),
                 'current' => null,
             ])->onQueue('sync-itinventory');
-        } catch (\Exception $e) {
-            logger('checkBCDocOnMega failed : ' . $e->getMessage());
-            $this->sendNotification([], null, 'Failed to synchronize data Barang', true, [], true);
+        } catch (\Throwable $e) {
+            logger('checkBCDocOnMega failed : ' . $e->getMessage(), [
+                'nomor_aju' => $this->header['NOMOR AJU'] ?? null,
+                'nomor_daftar' => $this->header['NOMOR DAFTAR'] ?? null,
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
+            ]);
+            $this->sendNotification([], null, 'Failed to synchronize data Barang', true, [], true, $e->getMessage());
         }
 
     }
 
-    public function sendNotification($listDataBarang, $barang, $status, $statusFlag = false, $processed = 0, $isfailed = false)
+    public function sendNotification($listDataBarang, $barang, $status, $statusFlag = false, $processed = 0, $isfailed = false, $failedMessage = null)
     {
         Redis::publish('portalv2', json_encode(
             [
@@ -439,6 +444,7 @@ class SyncBarang implements ShouldQueue
                     'barang' => [
                         'status' => $statusFlag,
                         'is_failed' => $isfailed,
+                        'failed_message' => $failedMessage,
                         'data' => [
                             'data' => $listDataBarang,
                             'status' => $status,
