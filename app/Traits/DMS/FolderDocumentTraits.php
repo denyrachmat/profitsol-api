@@ -2001,7 +2001,25 @@ trait FolderDocumentTraits
             ->with('file');
 
         if (!empty($sharedId)) {
-            $query->where('id', $sharedId);
+            // The copied link carries ONE share row id (e.g. the row of the
+            // recipient the owner happened to pick), but the same item is
+            // shared with many people under the same token. Scope by the
+            // shared ITEM (file/folder) instead of that exact row, so every
+            // legitimate recipient can open the link they were given. The
+            // audience filter below still limits rows to the viewer.
+            $anchor = DMSShareDet::where('ddfus_token', $token)
+                ->where('id', $sharedId)
+                ->first();
+
+            if ($anchor) {
+                if (!empty($anchor->ddm_id)) {
+                    $query->where('ddm_id', $anchor->ddm_id);
+                } else {
+                    $query->whereNull('ddm_id')->where('dfm_id', $anchor->dfm_id);
+                }
+            } else {
+                $query->where('id', $sharedId);
+            }
         }
 
         if (empty($requester)) {
@@ -2029,7 +2047,18 @@ trait FolderDocumentTraits
             });
         }
 
-        return $query->get();
+        $rows = $query->get();
+
+        if ($rows->isEmpty()) {
+            // Makes "shared link shows not permitted" diagnosable.
+            logger()->info('DMS shared link not resolved', [
+                'token' => $token,
+                'sharedId' => $sharedId,
+                'requester' => $requester ?: 'anonymous',
+            ]);
+        }
+
+        return $rows;
     }
 
     public function getSharedFilesFolder(Request $request, $token, $sharedId = '', $users = 'all')
