@@ -296,10 +296,22 @@ trait ApprovalActionTraits
                 break;
             }
 
+            // Already pushed out within this token? (another approver in the
+            // same order, or a previous step already advanced the flow)
+            $alreadyNotified = ApprovalHistDetail::where('amstd_token', $useToken)
+                ->where('amsmd_id', $valueDet['id'])
+                ->exists();
+
             // If First or now order more than last order
             if ((int) $valueDet['amsmd_order'] > $checkLatestOrder || empty($checkFirst)) {
                 // If Next Order
                 if ($valueDet['amsmd_order'] == (int) $checkLatestOrder + 1) {
+                    if ($alreadyNotified) {
+                        // The flow already advanced past this step; do not send
+                        // the same order twice.
+                        continue;
+                    }
+
                     logger('masuk 1');
                     $this->sendingApproval($request, $dataMaster, $checkFirst, $checkLatest, $valueDet, $histToken, $useToken, $nextStat);
                     // Advance cursor so the next approver (order +1) can send too
@@ -317,10 +329,6 @@ trait ApprovalActionTraits
                 // the step can be approved by any of them, so each one needs
                 // their own notification (previously only the first row of the
                 // order was ever sent, making later rows unreachable).
-                $alreadyNotified = ApprovalHistDetail::where('amstd_token', $useToken)
-                    ->where('amsmd_id', $valueDet['id'])
-                    ->exists();
-
                 if ($lastSentOrder !== null
                     && (int) $valueDet['amsmd_order'] === (int) $lastSentOrder
                     && !$alreadyNotified) {
