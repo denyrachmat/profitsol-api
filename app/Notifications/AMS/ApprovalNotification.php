@@ -42,13 +42,19 @@ class ApprovalNotification extends Notification
     {
         $getUsers = PortalUserDet::where('u_username', $this->to)->first();
 
+        // Direct link into the portal approval page
+        // (route: /ams/approvalAction/:token/:tokenHist).
+        $feUrl = rtrim((string) config('app.fe_url', 'http://192.168.100.32:8081/portal_v2/#'), '/');
+        $link = $feUrl . '/ams/approvalAction/' . $this->token;
+
         return (new MailMessage)
                     ->subject($this->subject)
                     ->markdown('AMS.AMSEmailTemplate',[
                         'users' => $getUsers,
                         'data' => $this,
-                        'approve' => url('/'),
-                        'reject' => url('/')
+                        'approve' => $link,
+                        'reject' => $link,
+                        'link' => $link
                     ]);
     }
 

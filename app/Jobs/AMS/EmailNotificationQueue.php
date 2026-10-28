@@ -64,7 +64,8 @@ class EmailNotificationQueue implements ShouldQueue
             $convertContent = str_replace(search: "{{fullname}}", replace: "{$getUsers->pud_first_name} {$getUsers->pud_last_name}", subject: $this->content);
         }
 
-        $convertContent = str_replace(search: "{{linkapproval}}", replace: config('app.fe_url', "http://192.168.100.32:8081/portal_v2/#")."/ams/approvalAction/{$this->token}", subject: $convertContent);
+        $feUrl = rtrim((string) config('app.fe_url', 'http://192.168.100.32:8081/portal_v2/#'), '/');
+        $convertContent = str_replace(search: "{{linkapproval}}", replace: $feUrl . "/ams/approvalAction/{$this->token}", subject: $convertContent);
 
         foreach ($this->dataVar as $keyVar => $valueVar) {
             $convertContent = str_replace(search: "{{".$keyVar."}}", replace: $valueVar, subject: $convertContent);
