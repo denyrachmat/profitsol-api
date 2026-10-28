@@ -946,8 +946,22 @@ trait ApprovalActionTraits
             $response = $e->getResponse();
 
             $responseBodyAsString = $response->getBody()->getContents();
-            // logger(message: $responseBodyAsString);
-            return json_decode($responseBodyAsString, true);
+            $decodedBody = json_decode($responseBodyAsString, true);
+
+            if ($decodedBody === null) {
+                // Non-JSON 4xx (Apache/IIS error page, 413, WAF block, ...):
+                // keep the status and a body snippet so the caller's generic
+                // "attachment upload failed" can be traced back to a cause.
+                logger()->error('apiPointData returned a non-JSON client error', [
+                    'url' => $url,
+                    'method' => $method,
+                    'status' => $response->getStatusCode(),
+                    'reason' => $response->getReasonPhrase(),
+                    'body' => substr($responseBodyAsString, 0, 500),
+                ]);
+            }
+
+            return $decodedBody;
         } catch (\Throwable $e) {
             logger()->error('apiPointData failed', [
                 'url' => $url,
