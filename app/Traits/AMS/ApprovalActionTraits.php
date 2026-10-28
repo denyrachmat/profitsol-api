@@ -251,6 +251,18 @@ trait ApprovalActionTraits
                 break;
             }
 
+            // Guard against typos/removed accounts in the approval map: an
+            // unknown username can never be notified nor approve.
+            if (!PortalUserDet::where('u_username', $valueDet['amsmd_username'])->exists()) {
+                logger()->warning('Approval map approver is not a registered user, skipped', [
+                    'amsm_id' => $request->amsm_id,
+                    'amsmd_id' => $valueDet['id'] ?? null,
+                    'amsmd_order' => $valueDet['amsmd_order'] ?? null,
+                    'amsmd_username' => $valueDet['amsmd_username'] ?? null,
+                ]);
+                continue;
+            }
+
             $checkLatestToken = ApprovalHistDetail::where('amsm_id', $request->amsm_id)
                 ->with('mapdet')
                 ->with('senderUser')
@@ -301,24 +313,34 @@ trait ApprovalActionTraits
                 // logger($dataMaster->det[$checkLatestOrder]);
                 // logger([$checkLatestOrder, $valueDet['amsmd_order'], $valueDet['amsmd_username'], $request->username]);
 
-                // if (isset($dataMaster->det[$checkLatestOrder]) && $valueDet['amsmd_order'] == (int) $checkLatestOrder) {
-                //     $this->sendingApproval($request, $dataMaster, $checkFirst, $checkLatest, $valueDet, $histToken, $useToken, $nextStat);
-                // }
+                // Another approver mapped at the SAME order we just notified:
+                // the step can be approved by any of them, so each one needs
+                // their own notification (previously only the first row of the
+                // order was ever sent, making later rows unreachable).
+                $alreadyNotified = ApprovalHistDetail::where('amstd_token', $useToken)
+                    ->where('amsmd_id', $valueDet['id'])
+                    ->exists();
 
-                // If last order
-                // logger(array_key_exists($checkLatestOrder + 1, (clone $dataMaster)->ToArray()['det']));
-                // logger($dataMaster->det[$checkLatestOrder]);
-                // logger($valueDet['amsmd_username'] == $request->username);
+                if ($lastSentOrder !== null
+                    && (int) $valueDet['amsmd_order'] === (int) $lastSentOrder
+                    && !$alreadyNotified) {
+                    $this->sendingApproval($request, $dataMaster, $checkFirst, $checkLatest, $valueDet, $histToken, $useToken, 'sent');
+                } else {
+                    // If last order
+                    // logger(array_key_exists($checkLatestOrder + 1, (clone $dataMaster)->ToArray()['det']));
+                    // logger($dataMaster->det[$checkLatestOrder]);
+                    // logger($valueDet['amsmd_username'] == $request->username);
 
-                $checkNextOrder = array_filter((clone $dataMaster)->ToArray()['det'], function ($f) use ($valueDet) {
-                    return $f['amsmd_order'] == (int) $valueDet['amsmd_order'] + 1;
-                });
+                    $checkNextOrder = array_filter((clone $dataMaster)->ToArray()['det'], function ($f) use ($valueDet) {
+                        return $f['amsmd_order'] == (int) $valueDet['amsmd_order'] + 1;
+                    });
 
-                if (count($checkNextOrder) === 0 && $valueDet['amsmd_username'] == $request->username) {
-                    $this->sendingApproval($request, $dataMaster, $checkFirst, $checkLatest, $valueDet, $histToken, $useToken, $nextStat, true);
-                    // Delete used token
-                    ApprovalTokenDetail::where('id', $useTokenCreate->id)->delete();
-                    break;
+                    if (count($checkNextOrder) === 0 && $valueDet['amsmd_username'] == $request->username) {
+                        $this->sendingApproval($request, $dataMaster, $checkFirst, $checkLatest, $valueDet, $histToken, $useToken, $nextStat, true);
+                        // Delete used token
+                        ApprovalTokenDetail::where('id', $useTokenCreate->id)->delete();
+                        break;
+                    }
                 }
 
                 // if (!array_key_exists($checkLatestOrder + 1, (clone $dataMaster)->ToArray()['det']) || (!isset($dataMaster->det[$checkLatestOrder]) && $valueDet['amsmd_username'] == $request->username)) {
