@@ -45,6 +45,13 @@ class EmailNotificationQueue implements ShouldQueue
         $getUsersFrom = PortalUserDet::where('u_username', $this->from)->first();
         $getUsers = PortalUserDet::where('u_username', $this->to)->first();
 
+        logger()->info('EmailNotificationQueue sending', [
+            'from' => $this->from,
+            'to' => $this->to,
+            'subject' => $this->subject,
+            'token' => $this->token,
+        ]);
+
         // Convert fullname Recepient variable
         $convertContent = str_replace(search: "{{recipient_fullname}}", replace: $this->to, subject: $this->content);
         if (!empty($getUsers)) {
@@ -70,5 +77,7 @@ class EmailNotificationQueue implements ShouldQueue
             $convertContent,
             $this->token
         ));
+
+        logger()->info('EmailNotificationQueue sent', ['to' => $this->to]);
     }
 }

@@ -634,6 +634,11 @@ trait ApprovalActionTraits
                 // IF First Time send approval
                 if (!$request->has('token') || empty($request->token)) {
                     foreach ($filenya as $keyFiles => $valueFiles) {
+                        logger()->info('Approval attachment upload start', [
+                            'host' => $valueAttch->aats_host,
+                            'file' => $valueFiles->getClientOriginalName(),
+                        ]);
+
                         // Store attachment to storage
                         $storeDataCek = $this->apiPointData(
                             $valueAttch->aats_host,
@@ -887,7 +892,12 @@ trait ApprovalActionTraits
 
     public function apiPointData($url, $method, $param = [], $headers = [], $optionalReturn = [], $file = null, $filename = '')
     {
-        $guzz = new \GuzzleHttp\Client();
+        // Always bound this call: it runs inside the approval DB transaction
+        // (attachment upload to DMS) and an unresponsive peer must not hang it.
+        $guzz = new \GuzzleHttp\Client([
+            'timeout' => 60,
+            'connect_timeout' => 10,
+        ]);
 
         try {
             $multipart = [];
