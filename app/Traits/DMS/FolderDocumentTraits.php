@@ -521,7 +521,10 @@ trait FolderDocumentTraits
         // refuse to play those inline -> they download instead of streaming,
         // while Firefox is lenient. Only unknown extensions fall back to finfo.
         $mime = $this->resolveMimeByName($name, $disk->mimeType($fullPath));
-        $disposition = 'inline; filename="' . addslashes($name) . '"';
+        // "?download=1" forces a save instead of inline rendering (used by the
+        // DMS widgets so a click downloads instead of opening the file).
+        $dispositionType = request()->boolean('download') ? 'attachment' : 'inline';
+        $disposition = $dispositionType . '; filename="' . addslashes($name) . '"';
 
         try {
             $absolute = $disk->path($fullPath);
