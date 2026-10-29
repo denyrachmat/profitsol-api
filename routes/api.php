@@ -229,6 +229,8 @@ Route::group(['prefix' => 'dms'], function () {
     Route::group(['prefix' => 'folderList'], function () {
         Route::get('list/{username}/{root}/{idParent?}/{isFetchAll?}/{id?}/{shared?}', [FolderController::class, 'showList']);
         Route::get('search/{username}/{root?}', [FolderController::class, 'search']);
+        // Collect folders by name across own + shared trees (files widget mode).
+        Route::get('collect/{username}', [FolderController::class, 'collectByName']);
         // Cheap existence/parent probe used by auto-refreshing viewers to detect
         // that a folder was deleted while it was open.
         Route::get('exists/{id}', [FolderController::class, 'exists']);

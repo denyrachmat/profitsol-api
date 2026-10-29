@@ -1082,7 +1082,40 @@ class DocumentController extends BaseController
      */
     public function update(Request $request, $id)
     {
-        //
+        $doc = DMSDocMstr::with('folder')->find($id);
+
+        if (!$doc) {
+            return $this->handleError('File not found', [], 404);
+        }
+
+        $username = $request->header('username') ?: $request->input('p_u_username') ?: $request->input('username');
+
+        if (empty($username)) {
+            return $this->handleError('Unauthorized', [], 401);
+        }
+
+        $isOwner = in_array($doc->p_u_username, array_values(array_unique([
+            $username,
+            $this->getAliasFolderbyAuthor($username, 'user'),
+        ])), true);
+
+        $canEdit = $isOwner || ($doc->folder && $this->canModifyFolder($doc->folder, $username));
+
+        if (!$canEdit) {
+            return $this->handleError('You do not have write access to this shared folder.', [], 403);
+        }
+
+        $validated = $request->validate([
+            'ddm_title' => 'nullable|string|max:200',
+            'ddm_desc' => 'nullable|string|max:1000',
+        ]);
+
+        $doc->update([
+            'ddm_title' => $validated['ddm_title'] ?? null,
+            'ddm_desc' => $validated['ddm_desc'] ?? null,
+        ]);
+
+        return $this->handleResponse($doc->fresh(), 'File details updated');
     }
 
     /**

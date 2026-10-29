@@ -107,7 +107,66 @@ class FolderController extends BaseController
      * @param  int  $id
      * @return \Illuminate\Http\Response
      */
-    public function show($id)
+    /**
+     * Collect every accessible folder whose name matches (e.g. all "FORM"
+     * folders across the user's own tree and everything shared with them).
+     * Used by the page-builder files widget "collect by name" mode.
+     *
+     * GET dms/folderList/collect/{username}?name=FORM&limit=30
+     */
+    public function collectByName(Request $request, $username)
+    {
+        $name = trim((string) $request->query('name', ''));
+
+        if ($name === '') {
+            return $this->handleResponse([], 'No folder name given');
+        }
+
+        $limit = max(1, min((int) $request->query('limit', 30), 100));
+        $alias = $this->getAliasFolderbyAuthor($username, 'user');
+        $identities = array_values(array_unique(array_filter([$username, $alias])));
+        $audience = $this->shareAudience($username, $alias);
+
+        $folders = DMSFolderMstr::with('shared')
+            ->where('dfm_folder_name', 'like', '%' . $name . '%')
+            ->where(function ($q) use ($identities, $audience) {
+                $q->whereIn('p_u_username', $identities)
+                    ->orWhereHas('shared', function ($s) use ($audience) {
+                        $s->whereIn('ddfus_p_u_username', $audience);
+                    });
+            })
+            ->orderBy('dfm_folder_name')
+            ->limit($limit)
+            ->get();
+
+        $hasil = $folders->map(function ($folder) use ($audience) {
+            $shareRow = $folder->shared->firstWhere('ddfus_p_u_username', 'all')
+                ?: $folder->shared->first(function ($row) use ($audience) {
+                    return in_array($row->ddfus_p_u_username, $audience, true);
+                })
+                ?: $folder->shared->first();
+
+            $pathInfo = $this->pathInfoForFolder($folder->dfm_parent_id);
+
+            return [
+                'id' => $folder->id,
+                'name' => $folder->dfm_folder_name,
+                'owner' => $folder->p_u_username,
+                'root' => $folder->dfm_root_mstr,
+                'path' => $pathInfo['path'] ?? '',
+                'path_parts' => $pathInfo['path_parts'] ?? [],
+                'type' => 'folder',
+                'shared' => $folder->shared->toArray(),
+                'share' => $shareRow && $shareRow->ddfus_token
+                    ? ['token' => $shareRow->ddfus_token, 'id' => $shareRow->id]
+                    : null,
+            ];
+        })->values();
+
+        return $this->handleResponse($hasil, 'Data Found !!');
+    }
+
+    public function show(Request $request, $id)
     {
         $files = $this->getFolder($id);
 
