@@ -286,15 +286,53 @@ class CirtenUpdateController extends BaseController
 
     public function syncTenList($year)
     {
-        $importer1 = new ImportTENList($year, 1);
+        $fileName = 'TECHNICAL NOTICE LIST - PRINTER IEI.xlsx';
+        $disk = 'la_bim_ten_list';
+        $root = config("filesystems.disks.{$disk}.root");
 
-        Excel::import($importer1, 'TECHNICAL NOTICE LIST - PRINTER IEI.xlsx', 'la_bim_ten_list');
+        try {
+            if (!Storage::disk($disk)->exists($fileName)) {
+                logger()->error('syncTenList: source Excel not found', [
+                    'disk' => $disk,
+                    'root' => $root,
+                    'file' => $fileName,
+                ]);
 
-        // $importer2 = new ImportTENList($year, 0);
+                return $this->handleError('TEN list Excel not found', [
+                    'disk' => $disk,
+                    'root' => $root,
+                    'file' => $fileName,
+                    'hint' => 'Check that the drive/UNC path is mapped for the web service account and the file name still matches.',
+                ]);
+            }
 
-        // Excel::import($importer2, 'TECHNICAL NOTICE LIST - PROJECTOR.xlsx', 'la_bim_ten_list');
+            try {
+                // Only the second sheet holds the data.
+                Excel::import(new ImportTENList($year, 1), $fileName, $disk);
+            } catch (\Maatwebsite\Excel\Exceptions\SheetNotFoundException $e) {
+                logger()->warning('syncTenList: sheet index 1 not found, falling back to sheet 0', [
+                    'file' => $fileName,
+                ]);
 
-        return 'Sync !!';
+                Excel::import(new ImportTENList($year, 0), $fileName, $disk);
+            }
+
+            return 'Sync !!';
+        } catch (\Throwable $e) {
+            logger()->error('syncTenList failed', [
+                'year' => $year,
+                'disk' => $disk,
+                'root' => $root,
+                'file' => $fileName,
+                'error' => get_class($e) . ': ' . $e->getMessage(),
+                'line' => $e->getFile() . ':' . $e->getLine(),
+            ]);
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Sync TEN list failed: ' . $e->getMessage(),
+            ], 500);
+        }
     }
 
     public function generateDocument($ten, $username = '')
