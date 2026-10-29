@@ -132,11 +132,16 @@ class FolderController extends BaseController
         ], $folder ? 'Data Found !!' : 'Data not found !!');
     }
 
-    public function showList($username, $root, $idParentFolder = null, $isFetchAll = false, $id = 0, $shared = false)
+    public function showList(Request $request, $username, $root, $idParentFolder = null, $isFetchAll = false, $id = 0, $shared = false)
     {
         $root = in_array($root, ['', '-', 'all'], true) ? '' : $root;
 
-        $files = $this->getFolder($username, $idParentFolder, $root, $isFetchAll, true, $id, (bool) $shared);
+        // `?include_shared=0` keeps the listing scoped to the requested drive:
+        // without it, a root-level listing also merges every inbound share from
+        // other roots (the explorer relies on that; the page widget does not).
+        $includeShared = (string) $request->query('include_shared', '1') !== '0';
+
+        $files = $this->getFolder($username, $idParentFolder, $root, $isFetchAll, $includeShared, $id, (bool) $shared);
 
         $this->warmFolderThumbnails($idParentFolder ?: $id);
 
