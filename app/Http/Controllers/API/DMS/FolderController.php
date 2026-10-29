@@ -114,6 +114,24 @@ class FolderController extends BaseController
         return $this->handleResponse($files, 'Data Found !!');
     }
 
+    /**
+     * Existence probe for auto-refreshing viewers: tells whether a folder still
+     * exists and, when it does, its current parent so the client can browse up
+     * the (possibly changed) tree.
+     *
+     * GET dms/folderList/exists/{id}
+     */
+    public function exists($id)
+    {
+        $folder = DMSFolderMstr::where('id', $id)->first();
+
+        return $this->handleResponse([
+            'id' => $folder ? (int) $folder->id : null,
+            'parent_id' => $folder && $folder->dfm_parent_id ? (int) $folder->dfm_parent_id : null,
+            'exists' => (bool) $folder,
+        ], $folder ? 'Data Found !!' : 'Data not found !!');
+    }
+
     public function showList($username, $root, $idParentFolder = null, $isFetchAll = false, $id = 0, $shared = false)
     {
         $root = in_array($root, ['', '-', 'all'], true) ? '' : $root;

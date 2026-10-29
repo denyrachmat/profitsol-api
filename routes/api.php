@@ -229,6 +229,9 @@ Route::group(['prefix' => 'dms'], function () {
     Route::group(['prefix' => 'folderList'], function () {
         Route::get('list/{username}/{root}/{idParent?}/{isFetchAll?}/{id?}/{shared?}', [FolderController::class, 'showList']);
         Route::get('search/{username}/{root?}', [FolderController::class, 'search']);
+        // Cheap existence/parent probe used by auto-refreshing viewers to detect
+        // that a folder was deleted while it was open.
+        Route::get('exists/{id}', [FolderController::class, 'exists']);
     });
     Route::get('migrateToDB/{users}/{path?}/{isCheck?}', [FolderController::class, 'migrateRealFileToDB']);
     // Tester
