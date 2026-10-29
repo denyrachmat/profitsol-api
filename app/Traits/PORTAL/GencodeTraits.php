@@ -4,10 +4,14 @@ namespace App\Traits\PORTAL;
 
 use Illuminate\Support\Facades\DB;
 use App\Models\PORTAL\PortalGencode;
+use App\Models\PORTAL\PortalNotif;
+use App\Models\CMS\FormMasterTitle;
 use App\Support\SqlDialect;
 use Illuminate\Http\Request;
 use App\Notifications\PORTAL\PortalEmailNotification;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Redis;
+use App\Jobs\PORTAL\SendPortalNotificationQueue;
 use App\Models\User;
 
 trait GencodeTraits
@@ -475,12 +479,20 @@ trait GencodeTraits
             }
         }
 
-        if (!empty($notify)) {
+        $pgmCode = is_array($data['pgm_code'] ?? null)
+            ? ($data['pgm_code']['value'] ?? null)
+            : ($data['pgm_code'] ?? null);
+
+        if ($pgmCode === 'FP_COMMENT') {
+            // Comments resolve their recipients server-side (page author, thread
+            // author, subscribers). Never trust client-supplied `notify.to`.
+            $this->notifyCommentRecipients($data);
+        } elseif (!empty($notify)) {
             // Kirim notifikasi
             $subject = $notify['title'] ?? 'Notification';
             $content = $notify['message'] ?? '';
             $fromDesc = config('app.name');
-            $linkPost = $notify['link'] ? config('app.fe_url') . $notify['link'] : config('app.fe_url');
+            $linkPost = !empty($notify['link']) ? config('app.fe_url') . $notify['link'] : config('app.fe_url');
             $toUser = $notify['to'] ?? null;
             $sentMode = $notify['methods'] ?? ['email', 'webpush'];
 
@@ -509,6 +521,160 @@ trait GencodeTraits
 
         logger()->info('No separate fields, performing single updateOrCreate with data: ' . json_encode($baseData));
         return PortalGencode::create($baseData);
+    }
+
+    /**
+     * Notify the people interested in a new page/post comment:
+     *  - the page author,
+     *  - the author of the comment being replied to,
+     *  - subscribers of the author, the page categories and hashtags, or _all,
+     * excluding the commenter. In-app notification (portal_notif_mstr + socket)
+     * and a queued email.
+     */
+    protected function notifyCommentRecipients(array $data): void
+    {
+        $value = function ($key) use ($data) {
+            $raw = $data[$key] ?? null;
+
+            return is_array($raw) ? ($raw['value'] ?? null) : $raw;
+        };
+
+        // Edits must not re-notify everyone.
+        if (!empty($value('id'))) {
+            return;
+        }
+
+        $pageId = (int) $value('pgm_value');
+        $commenter = trim((string) $value('pgm_value2'));
+        $parentId = $value('pgm_parent');
+
+        if (!$pageId) {
+            return;
+        }
+
+        $page = FormMasterTitle::find($pageId);
+
+        if (!$page) {
+            return;
+        }
+
+        $pageAuthor = (string) $page->p_u_username;
+        $recipients = [];
+
+        // 1) Page author
+        if ($pageAuthor !== '') {
+            $recipients[] = $pageAuthor;
+        }
+
+        // 2) Author of the parent comment (reply thread)
+        if (!empty($parentId)) {
+            $parentCommenter = PortalGencode::where('pgm_code', 'FP_COMMENT')
+                ->where('id', $parentId)
+                ->value('pgm_value2');
+
+            if (!empty($parentCommenter)) {
+                $recipients[] = $parentCommenter;
+            }
+        }
+
+        // 3) Subscribers (author / categories / hashtags / all)
+        $categories = PortalGencode::where('pgm_code', 'FP_TAGS_LIST')
+            ->where('pgm_value', (string) $pageId)
+            ->pluck('pgm_value2')
+            ->filter()
+            ->values()
+            ->all();
+
+        $hashtags = PortalGencode::where('pgm_code', 'FP_HASHTAGS_LIST')
+            ->where('pgm_value', (string) $pageId)
+            ->pluck('pgm_value2')
+            ->filter()
+            ->values()
+            ->all();
+
+        $subscribers = PortalGencode::where('pgm_code', 'FP_SUBSCRIBE_POSTS')
+            ->where(function ($q) use ($pageAuthor, $categories, $hashtags) {
+                if ($pageAuthor !== '') {
+                    $q->orWhere(function ($q2) use ($pageAuthor) {
+                        $q2->where('pgm_value', 'users')->where('pgm_value2', $pageAuthor);
+                    });
+                }
+
+                if (!empty($categories)) {
+                    $q->orWhere(function ($q2) use ($categories) {
+                        $q2->where('pgm_value', 'categories')->whereIn('pgm_value2', $categories);
+                    });
+                }
+
+                if (!empty($hashtags)) {
+                    $q->orWhere(function ($q2) use ($hashtags) {
+                        $q2->where('pgm_value', 'tags')->whereIn('pgm_value2', $hashtags);
+                    });
+                }
+
+                $q->orWhere('pgm_value', '_all');
+            })
+            // pgm_desc2 holds the subscription status; '0' = disabled.
+            ->where(function ($q) {
+                $q->whereNull('pgm_desc2')->orWhere('pgm_desc2', '<>', '0');
+            })
+            ->pluck('pgm_value3')
+            ->filter()
+            ->values()
+            ->all();
+
+        $recipients = array_merge($recipients, $subscribers);
+
+        $recipients = array_values(array_unique(array_filter(array_map('trim', $recipients), function ($user) use ($commenter) {
+            return $user !== '' && strcasecmp($user, $commenter) !== 0;
+        })));
+
+        if (empty($recipients)) {
+            return;
+        }
+
+        $pageTitle = trim((string) $page->cfmt_title) ?: 'a page';
+        $slug = PortalGencode::where('pgm_code', 'URL_PAGE_GEN')
+            ->where('pgm_value', (string) $pageId)
+            ->value('pgm_desc');
+
+        $link = config('app.fe_url') . '/pages/' . ($slug ?: $pageId);
+        $title = 'New comment on ' . $pageTitle;
+        $message = ($commenter !== '' ? $commenter : 'Someone') . ' commented on "' . $pageTitle . '".';
+
+        foreach ($recipients as $username) {
+            // In-app notification: bell row + realtime toast.
+            try {
+                PortalNotif::create([
+                    'p_u_username' => $commenter !== '' ? $commenter : config('app.name'),
+                    'pnm_to_users' => $username,
+                    'pnm_title' => $title,
+                    'pnm_content' => $message,
+                    'pnm_action_url' => $link,
+                    'pnm_is_read' => 0,
+                    'pnm_notif_loc' => 'portal',
+                ]);
+            } catch (\Throwable $e) {
+                logger()->warning('Comment notif store failed: ' . $e->getMessage(), ['to' => $username]);
+            }
+
+            try {
+                Redis::publish('portalv2', json_encode([
+                    'app' => 'portal_notif',
+                    'message' => $message,
+                    'type' => 'info',
+                    'data' => [
+                        'username_dest' => $username,
+                        'link' => $link,
+                    ],
+                ]));
+            } catch (\Throwable $e) {
+                logger()->warning('Comment notif publish failed: ' . $e->getMessage());
+            }
+        }
+
+        SendPortalNotificationQueue::dispatch($recipients, $title, $message, $link)
+            ->onQueue('sendEmailQueue');
     }
 
     public function deleteGencode(Request $request)
