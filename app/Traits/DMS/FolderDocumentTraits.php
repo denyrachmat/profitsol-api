@@ -35,10 +35,11 @@ trait FolderDocumentTraits
             // ->whereDoesntHave('shared')
             ->orderBy('dfm_folder_name');
 
+        // Own items are ALWAYS listed (shared or not): sharing something must
+        // never make it disappear from its owner's own tree. `sharedOnly` is
+        // only used by pickers that specifically want "items with a share".
         if ($sharedOnly) {
             $dataFolder->whereHas('shared');
-        } else {
-            $dataFolder->whereDoesntHave('shared');
         }
 
         if ($isFetchAll) {
@@ -79,19 +80,13 @@ trait FolderDocumentTraits
                 'ddm_id',
             );
 
+        // INBOUND only: items other people shared with this user. Their own
+        // (outbound) shares are already part of the normal listing above, so
+        // merging them here would duplicate them at the root level.
         $getShared = (clone $getSharedHeader)->whereIn('ddfus_p_u_username', $this->shareAudience($author, $users))
             ->where('p_u_username', '<>', $users)
             ->get()
             ->toArray();
-
-        $getShared = array_merge(
-            $getShared,
-            (clone $getSharedHeader)
-                ->where('p_u_username', $users)
-                // ->where('ddfus_p_u_username', '<>', 'all')
-                ->get()
-                ->toArray()
-        );
 
         // return $getShared;
         $dataShared = [];
@@ -201,8 +196,9 @@ trait FolderDocumentTraits
 
         $dataFiles = DMSDocMstr::where('p_u_username', $users)->with('shared');
 
-        if (!$sharedOnly) {
-            $dataFiles->whereDoesntHave('shared');
+        // Same rule as folders: a shared file stays visible to its owner.
+        if ($sharedOnly) {
+            $dataFiles->whereHas('shared');
         }
 
         if (!empty($root)) {
