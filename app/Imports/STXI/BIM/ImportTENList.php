@@ -27,6 +27,10 @@ class ImportTENList implements ToModel, WithEvents, WithStartRow, WithMultipleSh
         $this->sheetsKeys = [];
         $this->sheetPos = $sheetPos;
         $this->storedData = $storedData;
+
+        // PhpSpreadsheet holds the whole workbook in memory; this must happen
+        // before the reader starts (the old per-row ini_set was too late).
+        @ini_set('memory_limit', env('TEN_LIST_MEMORY_LIMIT', '1024M'));
     }
 
     public function sheets(): array
@@ -66,7 +70,6 @@ class ImportTENList implements ToModel, WithEvents, WithStartRow, WithMultipleSh
     */
     public function model(Array $row)
     {
-        ini_set('memory_limit', -1);
         // logger(json_encode($row));
         // if(!array_filter($row)) {
         //     return null;

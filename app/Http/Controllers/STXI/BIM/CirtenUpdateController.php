@@ -290,6 +290,12 @@ class CirtenUpdateController extends BaseController
         $disk = 'la_bim_ten_list';
         $root = config("filesystems.disks.{$disk}.root");
 
+        // PhpSpreadsheet loads the whole workbook into memory while parsing, so
+        // the limit must be raised BEFORE Excel::import (raising it inside the
+        // row callback is far too late -> "Allowed memory size exhausted").
+        $previousLimit = ini_get('memory_limit');
+        @ini_set('memory_limit', env('TEN_LIST_MEMORY_LIMIT', '1024M'));
+
         try {
             if (!Storage::disk($disk)->exists($fileName)) {
                 logger()->error('syncTenList: source Excel not found', [
@@ -317,6 +323,12 @@ class CirtenUpdateController extends BaseController
                 Excel::import(new ImportTENList($year, 0), $fileName, $disk);
             }
 
+            logger()->info('syncTenList done', [
+                'year' => $year,
+                'memory_limit' => ini_get('memory_limit'),
+                'peak_mb' => round(memory_get_peak_usage(true) / 1048576, 1),
+            ]);
+
             return 'Sync !!';
         } catch (\Throwable $e) {
             logger()->error('syncTenList failed', [
@@ -332,6 +344,10 @@ class CirtenUpdateController extends BaseController
                 'status' => false,
                 'message' => 'Sync TEN list failed: ' . $e->getMessage(),
             ], 500);
+        } finally {
+            if ($previousLimit !== false && $previousLimit !== '') {
+                @ini_set('memory_limit', $previousLimit);
+            }
         }
     }
 
