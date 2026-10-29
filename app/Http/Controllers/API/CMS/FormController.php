@@ -138,7 +138,7 @@ class FormController extends BaseController
             ], [
                 'pgm_code' => 'URL_PAGE_GEN',
                 'pgm_value' => $insertMaster->id,
-                'pgm_desc' => Str::slug($request->title),
+                'pgm_desc' => $this->resolvePageSlug($request->slug ?? null, $request->title, $insertMaster->id),
                 'pgm_desc2' => $request->desc ?? '',
                 'pgm_created_by' => $request->header('username'),
             ]);
@@ -267,7 +267,7 @@ class FormController extends BaseController
                         ], [
                             'pgm_code' => 'URL_PAGE_GEN',
                             'pgm_value' => $setupId,
-                            'pgm_desc' => Str::slug($request->title),
+                            'pgm_desc' => $this->resolvePageSlug($request->slug ?? null, $request->title, $setupId),
                             'pgm_created_by' => $request->header('username'),
                         ]);
                     }
@@ -3089,6 +3089,88 @@ PROMPT;
      *
      * @return \Illuminate\Http\Response|null
      */
+    /**
+     * Resolve the front-page URL slug (URL_PAGE_GEN.pgm_desc) for a page/post.
+     *
+     * - An explicit slug from the editor is honored (sanitized via Str::slug).
+     * - No explicit slug + an existing one -> keep it, so renaming a page never
+     *   silently changes its URL (that used to break every shared link).
+     * - No slug at all (new page) -> derive from the title.
+     * - Uniqueness: appends -2, -3, ... because viewBySlug() takes the first
+     *   match, so a duplicate slug would make one page unreachable.
+     */
+    private function resolvePageSlug($requested, $title, $pageId = null)
+    {
+        $existing = $pageId
+            ? PortalGencode::where('pgm_code', 'URL_PAGE_GEN')
+                ->where('pgm_value', (string) $pageId)
+                ->value('pgm_desc')
+            : null;
+
+        $raw = trim((string) $requested);
+
+        if ($raw === '' && !empty($existing)) {
+            return $existing;
+        }
+
+        $base = Str::slug($raw !== '' ? $raw : (string) $title);
+
+        if ($base === '') {
+            return $existing ?: '';
+        }
+
+        $slug = $base;
+
+        for ($suffix = 2; $suffix <= 100; $suffix++) {
+            $query = PortalGencode::where('pgm_code', 'URL_PAGE_GEN')
+                ->where('pgm_desc', $slug);
+
+            if ($pageId) {
+                $query->where('pgm_value', '<>', (string) $pageId);
+            }
+
+            if (!$query->exists()) {
+                return $slug;
+            }
+
+            $slug = $base . '-' . $suffix;
+        }
+
+        return $slug;
+    }
+
+    /**
+     * Backfill the URL slug of a page that has none (e.g. pages created by
+     * DMS "Send to Frontpage", which never writes URL_PAGE_GEN).
+     */
+    public function generatePageSlug($id)
+    {
+        $page = FormMasterTitle::find($id);
+
+        if (!$page) {
+            return $this->handleError('Page not found');
+        }
+
+        $slug = $this->resolvePageSlug(null, $page->cfmt_title, $page->id);
+
+        PortalGencode::updateOrCreate(
+            [
+                'pgm_code' => 'URL_PAGE_GEN',
+                'pgm_value' => $page->id,
+            ],
+            [
+                'pgm_code' => 'URL_PAGE_GEN',
+                'pgm_value' => $page->id,
+                'pgm_desc' => $slug,
+            ]
+        );
+
+        return $this->handleResponse([
+            'id' => (int) $page->id,
+            'slug' => $slug,
+        ], 'Slug generated');
+    }
+
     private function pageRoleDenied(int $pageId, string $roleId)
     {
         $form = FormMasterTitle::find($pageId);

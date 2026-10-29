@@ -246,6 +246,9 @@ Route::group(['prefix' => 'dms'], function () {
 Route::group(['prefix' => 'cms'], function () {
     Route::get('forms/list/{type?}', [FormController::class, 'indexByType']);
     Route::resource('forms', FormController::class);
+    // Backfill a missing URL slug (pages created outside the page editor, e.g.
+    // from DMS "Send to Frontpage", have no URL_PAGE_GEN row).
+    Route::post('forms/{id}/slug', [FormController::class, 'generatePageSlug']);
     Route::get('forms/{id}/{tags?}', [FormController::class, 'show']);
     Route::post('formsDetail', [FormController::class, 'showDetail']);
 
