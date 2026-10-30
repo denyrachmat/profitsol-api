@@ -17,6 +17,8 @@ class autoSyncBOMtoPSIController extends Controller
 {
     public function syncBOM(): string
     {
+        @set_time_limit(0);
+
         $runTime = date('Y-m-d H:i:s');
         $getDataPA100 = DB::connection('sqlsrv_mega_sme')
             ->select("SET NOCOUNT ON;exec Z_STXI_DOWNLOAD_PA100_BOM_FOR_SYNC_PSI 1");
@@ -46,15 +48,7 @@ class autoSyncBOMtoPSIController extends Controller
             $getListModelPart[$valuePart['MODEL CODE']]['MAIN_PART'][$count] = $valuePart['MAIN PART CODE'];
         }
 
-        // Send Email Notif
-        // syncBOMToPSINotifQueue::dispatch(array_values($getListModelPart['EMAIL']), [
-        //     'ludh-praditto@sumitronics.co.jp',
-        //     'deny-rachmat@sumitronics.co.jp'
-        // ],[])->onQueue('sendEmailQueue');
-
-        // return 'done';
-
-        foreach (array_values($getListModelPart['DATA']) as $keyPartModel => $valuePartModel) {
+        foreach ($getListModelPart['DATA'] ?? [] as $keyPartModel => $valuePartModel) {
             // Delete Model Part if not approved yet
             BOMSTX_TBL::where('MODEL_CODE', $valuePartModel['MODEL'])
                 // ->whereIn('MAIN_PART_CODE', array_values($valuePartModel['MAIN_PART']))
@@ -62,23 +56,28 @@ class autoSyncBOMtoPSIController extends Controller
                 ->delete();
         }
 
+        $revisionCache = [];
         foreach ($getDataPA100 as $keyData => $valueData) {
-            $cekDataBOM = BOMSTX_TBL::where('MODEL_CODE', $valueData['MODEL CODE'])
-                // ->where('MAIN_PART_CODE', $valueData['MAIN PART CODE'])
-                ->where('REVISION', $valueData['REVISION'])
-                ->orderBy('TEN_UPDATE_DATE', 'asc')
-                ->first();
+            $revisionKey = $valueData['MODEL CODE'] . '|' . $valueData['REVISION'];
+
+            if (!array_key_exists($revisionKey, $revisionCache)) {
+                $revisionCache[$revisionKey] = BOMSTX_TBL::where('MODEL_CODE', $valueData['MODEL CODE'])
+                    // ->where('MAIN_PART_CODE', $valueData['MAIN PART CODE'])
+                    ->where('REVISION', $valueData['REVISION'])
+                    ->orderBy('TEN_UPDATE_DATE', 'asc')
+                    ->first();
+            }
+
+            $cekDataBOM = $revisionCache[$revisionKey];
 
             if (!empty($cekDataBOM) && $cekDataBOM->TEN_UPDATE_DATE <> $valueData['TEN_UPDATE_DATE']) {
                 $getDataPA100[$keyData]['REVISION'] = (float)$valueData['REVISION'] + 0.01;
             }
         }
 
-        foreach ($getDataPA100 as $key => $value) {
-            syncBOMToPSIQueue::dispatch($value, $runTime)->onQueue('syncPA100BOMToPSI');
-        }
+        $dataSend = isset($getListModelPart['EMAIL']) ? array_values($getListModelPart['EMAIL']) : [];
 
-        syncBOMToPSINotifQueue::dispatch(array_values($getListModelPart['EMAIL']), [
+        $mailTo = [
             'hadi.cahyono@smt.co.id',
             'ida.damayanti@smt.co.id',
             'irma@smt.co.id',
@@ -86,7 +85,9 @@ class autoSyncBOMtoPSIController extends Controller
             'siti.fatmawati@smt.co.id',
             'PSI-PPC.Partcontrol@smt.co.id',
             'andy@smt.co.id',
-        ],[
+        ];
+
+        $mailCc = [
             // 'dadan-setiawan@sumitronics.co.jp',
             'wawan-setiawan@sumitronics.co.jp',
             'rexon-julianto@sumitronics.co.jp',
@@ -98,7 +99,37 @@ class autoSyncBOMtoPSIController extends Controller
             'huda@smt.co.id',
             'krista.diana@smt.co.id',
             'deny-rachmat@sumitronics.co.jp'
-        ])->onQueue('sendEmailQueue');
+        ];
+
+        if (count($getDataPA100) === 0) {
+            syncBOMToPSINotifQueue::dispatch($dataSend, $mailTo, $mailCc, [])->onQueue('sendEmailQueue');
+
+            return 'Sync BOM Queued, Data to be updated : 0';
+        }
+
+        // Dispatch each item job individually (a Bus::batch bulk insert would
+        // exceed SQL Server's 2100-parameter limit) and send the notification
+        // only when the run counter reaches zero.
+        $runId = (string) Str::uuid();
+
+        DB::table('bom_sync_runs')->insert([
+            'id' => $runId,
+            'total_jobs' => count($getDataPA100),
+            'pending_jobs' => count($getDataPA100),
+            'payload' => json_encode($dataSend, JSON_INVALID_UTF8_SUBSTITUTE),
+            'mail_to' => json_encode($mailTo),
+            'mail_cc' => json_encode($mailCc),
+            'prep_failed' => json_encode([]),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        foreach ($getDataPA100 as $key => $value) {
+            $job = new syncBOMToPSIQueue($value, $runTime);
+            $job->runId = $runId;
+            $job->onQueue('syncPA100BOMToPSI');
+            dispatch($job);
+        }
 
         return 'Sync BOM Queued, Data to be updated : ' . count($getDataPA100);
     }
@@ -274,6 +305,7 @@ class autoSyncBOMtoPSIController extends Controller
             'pending_jobs' => count($jobs),
             'payload' => json_encode($dataSend, JSON_INVALID_UTF8_SUBSTITUTE),
             'mail_to' => json_encode($mailTo),
+            'mail_cc' => json_encode([]),
             'prep_failed' => json_encode($prepFailed, JSON_INVALID_UTF8_SUBSTITUTE),
             'created_at' => now(),
             'updated_at' => now(),

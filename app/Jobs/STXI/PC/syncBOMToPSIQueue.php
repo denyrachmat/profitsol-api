@@ -245,7 +245,7 @@ class syncBOMToPSIQueue implements ShouldQueue
             syncBOMToPSINotifQueue::dispatch(
                 json_decode($run->payload ?? '[]', true) ?: [],
                 json_decode($run->mail_to ?? '[]', true) ?: [],
-                [],
+                json_decode($run->mail_cc ?? '[]', true) ?: [],
                 $failed
             )->onQueue('sendEmailQueue');
 

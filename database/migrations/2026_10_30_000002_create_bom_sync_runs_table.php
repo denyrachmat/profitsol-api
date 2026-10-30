@@ -23,6 +23,7 @@ return new class extends Migration
             $table->integer('pending_jobs');
             $table->longText('payload')->nullable();
             $table->longText('mail_to')->nullable();
+            $table->longText('mail_cc')->nullable();
             $table->longText('prep_failed')->nullable();
             $table->timestamps();
         });
