@@ -57,7 +57,17 @@ class RouteServiceProvider extends ServiceProvider
     protected function configureRateLimiting()
     {
         RateLimiter::for('api', function (Request $request) {
-            $key = optional($request->user())->id ?: $request->ip();
+            // Identify the caller by identity, not by IP: this app authenticates
+            // with a custom Bearer token + `username` header, so user() is null
+            // and the old per-IP bucket was shared by everyone behind one NAT
+            // (a workshop of 20 people = 60 requests/min for the whole room).
+            $identity = trim((string) $request->header('username'));
+
+            $key = optional($request->user())->id
+                ? 'u:' . $request->user()->id
+                : ($identity !== ''
+                    ? 'user:' . strtolower($identity)
+                    : 'ip:' . $request->ip());
 
             // Folder grids and the media viewer legitimately fire one request
             // per image/video, so they get their own bucket. Sharing the
@@ -69,7 +79,10 @@ class RouteServiceProvider extends ServiceProvider
                 return Limit::perMinute(max(60, $limit))->by('dms-media:' . $key);
             }
 
-            return Limit::perMinute(60)->by($key);
+            // Per signed-in user; can be raised during events via env.
+            $perMinute = max(60, (int) env('API_RATE_LIMIT_PER_MINUTE', 240));
+
+            return Limit::perMinute($perMinute)->by($key);
         });
     }
 }
