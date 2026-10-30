@@ -928,6 +928,7 @@ class ReportController extends BaseController
                     $otherColumn = $this->quoteIdentifier($values[0]['value']);
                     $query->$whereMethod("{$column} LIKE {$otherColumn}");
                     break;
+                case '=cols':
                 case '=cols>':
                     $otherColumn = $this->quoteIdentifier($values[0]['value']);
                     $query->$whereMethod("{$column} = {$otherColumn}");
@@ -942,11 +943,13 @@ class ReportController extends BaseController
                     break;
                 case '>cols':
                     $otherColumn = $this->quoteIdentifier($values[0]['value']);
-                    $query->$whereMethod("{$column} > {$otherColumn}");
+                    // Treat NULL on the compared column as "older / never set"
+                    // so rows that were never synced are still included.
+                    $query->$whereMethod("({$column} > {$otherColumn} OR {$otherColumn} IS NULL)");
                     break;
                 case '>=cols':
                     $otherColumn = $this->quoteIdentifier($values[0]['value']);
-                    $query->$whereMethod("{$column} >= {$otherColumn}");
+                    $query->$whereMethod("({$column} >= {$otherColumn} OR {$otherColumn} IS NULL)");
                     break;
                 case 'isnull':
                     $query->$whereMethod("{$column} IS NULL");
