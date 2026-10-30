@@ -12,6 +12,10 @@ class MRSDBConnMstr extends Model
     protected $connection = 'sqlsrv_mrs';
     protected $table = 'mrs_db_mstr';
 
+    protected $hidden = [
+        'mdm_password',
+    ];
+
     protected $fillable = [
         'p_u_username',
         'mdm_host',

@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Config;
 use Doctrine\DBAL\DriverManager;
 
 use App\Models\MRS\MRSDBConnMstr;
+use App\Models\MRS\MRSReportMstr;
 use App\Http\Requests\MRS\DBConnectionCreateRequest;
 use Illuminate\Support\Facades\DB;
 
@@ -26,7 +27,15 @@ class DBConnectionController extends BaseController
     {
         $data = MRSDBConnMstr::select(
             DB::raw('CAST(id AS INT) as value'),
-            DB::raw("concat(mdm_name, ' ( ', mdm_host,' )') as label")
+            DB::raw("concat(mdm_name, ' ( ', mdm_host,' )') as label"),
+            'id',
+            'mdm_name',
+            'mdm_host',
+            'mdm_port',
+            'mdm_username',
+            'p_u_username',
+            'created_at',
+            'updated_at'
         )->get();
         return $this->handleResponse($data, 'Data Found !');
     }
@@ -61,7 +70,13 @@ class DBConnectionController extends BaseController
      */
     public function show($id)
     {
-        //
+        $data = MRSDBConnMstr::find($id);
+
+        if (empty($data)) {
+            return $this->handleError('Connection not found!');
+        }
+
+        return $this->handleResponse($data, 'Data Found !');
     }
 
     /**
@@ -84,7 +99,29 @@ class DBConnectionController extends BaseController
      */
     public function update(Request $request, $id)
     {
-        //
+        $data = MRSDBConnMstr::find($id);
+
+        if (empty($data)) {
+            return $this->handleError('Connection not found!');
+        }
+
+        $validated = $request->validate([
+            'p_u_username' => 'nullable',
+            'mdm_host' => 'required|unique:sqlsrv_mrs.mrs_db_mstr,mdm_host,' . $id,
+            'mdm_port' => 'nullable|integer',
+            'mdm_name' => 'required',
+            'mdm_username' => 'required',
+            'mdm_password' => 'nullable',
+        ]);
+
+        // An empty password keeps the existing one (the FE never receives it).
+        if (empty($validated['mdm_password'])) {
+            unset($validated['mdm_password']);
+        }
+
+        $data->update($validated);
+
+        return $this->handleResponse($data->fresh(), 'Data Updated !');
     }
 
     /**
@@ -95,7 +132,19 @@ class DBConnectionController extends BaseController
      */
     public function destroy($id)
     {
-        //
+        $data = MRSDBConnMstr::find($id);
+
+        if (empty($data)) {
+            return $this->handleError('Connection not found!');
+        }
+
+        if (MRSReportMstr::where('mdm_id', $id)->exists()) {
+            return $this->handleError('Connection is used by one or more reports and cannot be deleted.');
+        }
+
+        $data->delete();
+
+        return $this->handleResponse(['id' => (int) $id], 'Data Deleted !');
     }
 
     public function listDB($id, $list = 'db', $dbname = 'master'){
