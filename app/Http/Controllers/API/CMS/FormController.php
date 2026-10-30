@@ -1106,7 +1106,7 @@ class FormController extends BaseController
 
                 // Category mapping: hide posts that belong to a category the
                 // viewer is not allowed to see (fail closed).
-                $hiddenCategories = \App\Support\CategoryAccess::hiddenCategories($request->header('username'));
+                $hiddenCategories = \App\Support\CategoryAccess::hiddenCategories(request()->header('username'));
 
                 if (!empty($hiddenCategories)) {
                     $dataBuild->whereNotExists(function ($sub) use ($hiddenCategories) {
