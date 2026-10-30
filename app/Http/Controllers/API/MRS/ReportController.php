@@ -864,6 +864,18 @@ class ReportController extends BaseController
             $val1 = $this->valueChecker($values[0]);
             $val2 = $this->valueChecker($values[1] ?? $values[0]);
 
+            // Bind using the declared column type. Casting is important: a
+            // numeric-looking string (e.g. "220620201") used to be turned into
+            // a float, which made SQL Server convert a varchar column to float
+            // and fail with "Error converting data type varchar to float".
+            if ($isNumeric) {
+                $val1 = (int) $val1;
+                $val2 = (int) $val2;
+            } else {
+                $val1 = (string) $val1;
+                $val2 = (string) $val2;
+            }
+
             switch ($filter['opr']) {
                 case 'between':
                     $paramType = $isNumeric ? \PDO::PARAM_INT : ($isDate ? \PDO::PARAM_STR : \PDO::PARAM_STR);
@@ -961,11 +973,12 @@ class ReportController extends BaseController
             return date('Y-m-d', strtotime('+1 day'));
         } elseif ($val === 'yesterday()') {
             return date('Y-m-d', strtotime('-1 day'));
-        } elseif (is_numeric($val)) {
-            return (float) $val;
-        } else {
-            return $val;
         }
+
+        // Keep the raw value. Casting numeric strings to float loses leading
+        // zeros/precision and makes PDO bind floats, which breaks varchar
+        // comparisons on SQL Server.
+        return $val;
     }
 
     public function exportToExcel($idReport, Request $request)
