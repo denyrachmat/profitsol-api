@@ -74,13 +74,13 @@ class RouteServiceProvider extends ServiceProvider
             // general API quota made a photo folder return 429 after ~60
             // thumbnails (Laravel's default is per-minute, per IP).
             if ($request->is('api/dms/documents/*/thumb', 'api/dms/documents/*/stream')) {
-                $limit = (int) env('DMS_MEDIA_RATE_LIMIT', 1200);
+                $limit = (int) config('portal.dms_media_rate_limit', 1200);
 
                 return Limit::perMinute(max(60, $limit))->by('dms-media:' . $key);
             }
 
             // Per signed-in user; can be raised during events via env.
-            $perMinute = max(60, (int) env('API_RATE_LIMIT_PER_MINUTE', 240));
+            $perMinute = max(60, (int) config('portal.api_rate_limit', 240));
 
             return Limit::perMinute($perMinute)->by($key);
         });
