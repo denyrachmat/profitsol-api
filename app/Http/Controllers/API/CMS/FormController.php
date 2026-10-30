@@ -2746,6 +2746,12 @@ PROMPT;
 
     public function viewByID($id, $username = '')
     {
+        // The /viewByID/{id} route only passes the id; identity comes from the
+        // request header (same convention as the rest of the portal).
+        if (empty($username)) {
+            $username = (string) request()->header('username', '');
+        }
+
         $data = formMasterTitle::with([
             'formMaster' => function ($f) {
                 $f->where('cfm_parent_id', 0);
