@@ -868,12 +868,12 @@ class ReportController extends BaseController
             // numeric-looking string (e.g. "220620201") used to be turned into
             // a float, which made SQL Server convert a varchar column to float
             // and fail with "Error converting data type varchar to float".
-            if ($isNumeric) {
-                $val1 = (int) $val1;
-                $val2 = (int) $val2;
-            } else {
-                $val1 = (string) $val1;
-                $val2 = (string) $val2;
+            // Skip casting for column-comparison values, which are arrays.
+            if (is_scalar($val1)) {
+                $val1 = $isNumeric ? (int) $val1 : (string) $val1;
+            }
+            if (is_scalar($val2)) {
+                $val2 = $isNumeric ? (int) $val2 : (string) $val2;
             }
 
             switch ($filter['opr']) {
