@@ -107,7 +107,7 @@ class DBConnectionController extends BaseController
 
         $validated = $request->validate([
             'p_u_username' => 'nullable',
-            'mdm_host' => 'required|unique:sqlsrv_mrs.mrs_db_mstr,mdm_host,' . $id,
+            'mdm_host' => 'required',
             'mdm_port' => 'nullable|integer',
             'mdm_name' => 'required',
             'mdm_username' => 'required',
