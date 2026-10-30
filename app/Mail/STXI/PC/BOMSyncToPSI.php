@@ -17,9 +17,11 @@ class BOMSyncToPSI extends Mailable
      * Create a new message instance.
      */
     public $data;
-    public function __construct($data)
+    public $failed;
+    public function __construct($data, $failed = [])
     {
         $this->data = $data;
+        $this->failed = $failed;
     }
 
     /**
@@ -28,7 +30,9 @@ class BOMSyncToPSI extends Mailable
     public function envelope(): Envelope
     {
         return new Envelope(
-            subject: "STX-I Server Notification - BOM STX-I Updated",
+            subject: empty($this->failed)
+                ? "STX-I Server Notification - BOM STX-I Updated"
+                : "STX-I Server Notification - BOM STX-I Sync Failed",
         );
     }
 
@@ -39,7 +43,7 @@ class BOMSyncToPSI extends Mailable
     {
         return new Content(
             view: 'STXI.PC.bomSyncPSI',
-            with: ['data' => $this->data]
+            with: ['data' => $this->data, 'failed' => $this->failed]
         );
     }
 

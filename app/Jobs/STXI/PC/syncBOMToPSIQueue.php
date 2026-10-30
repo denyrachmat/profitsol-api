@@ -2,18 +2,25 @@
 
 namespace App\Jobs\STXI\PC;
 
+use Illuminate\Bus\Batchable;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 use App\Models\PSI\ENG\BOMSTX_TBL;
 use App\Models\STXI\PC\BPSM_MSTR;
 
 class syncBOMToPSIQueue implements ShouldQueue
 {
-    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+    use Batchable, Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+
+    public $tries = 5;
+    public $backoff = [10, 30, 60, 120];
+    public $timeout = 300;
 
     public $data, $runTime;
     /**
@@ -155,6 +162,36 @@ class syncBOMToPSIQueue implements ShouldQueue
                 'BPSM_STAT' => 1,
                 'BPSM_REMARKS' => 'BOM Was inserted !',
                 'BPSM_RUNTIME' => $this->runTime,
+            ]);
+        }
+    }
+
+    /**
+     * Record the failed part so the batch callback can report it by name.
+     */
+    public function failed(\Throwable $exception): void
+    {
+        if (empty($this->batchId)) {
+            return;
+        }
+
+        try {
+            DB::table('bom_sync_failed_items')->insert([
+                'batch_id' => $this->batchId,
+                'model_code' => $this->data['MODEL CODE'] ?? null,
+                'model_desc' => $this->data['MODEL DESC'] ?? null,
+                'part_code' => $this->data['MAIN PART CODE'] ?? null,
+                'revision' => $this->data['REVISION'] ?? null,
+                'message' => Str::limit($exception->getMessage(), 1000),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        } catch (\Throwable $e) {
+            logger()->error('Failed to record BOM sync failure', [
+                'batch_id' => $this->batchId,
+                'model_code' => $this->data['MODEL CODE'] ?? null,
+                'part_code' => $this->data['MAIN PART CODE'] ?? null,
+                'error' => $e->getMessage(),
             ]);
         }
     }

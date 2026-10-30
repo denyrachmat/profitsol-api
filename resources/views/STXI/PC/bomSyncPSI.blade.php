@@ -52,7 +52,39 @@
 </style>
 <div>
     <h3 style="text-align: left;">Dear All,</h3>
-    <p>For your information, Below is updated Model Code from STX-I to PSI :</p>
+
+    @if (!empty($failed))
+        <p style="color: #b00020;"><b>Some items failed to sync to BOMSTX. Please check the list below:</b></p>
+
+        <table class="tg">
+            <thead>
+                <tr>
+                    <th class="tg-0pky">No</th>
+                    <th class="tg-0pky">Model Code</th>
+                    <th class="tg-0pky">Model Desc</th>
+                    <th class="tg-0pky">Part Code</th>
+                    <th class="tg-0pky">Revision</th>
+                    <th class="tg-0pky">Error</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach ($failed as $key => $value)
+                    <tr>
+                        <td class="tg-btxf">{{$key + 1}}</td>
+                        <td class="tg-btxf">{{$value['model_code'] ?? ''}}</td>
+                        <td class="tg-btxf">{{$value['model_desc'] ?? ''}}</td>
+                        <td class="tg-btxf">{{$value['part_code'] ?? ''}}</td>
+                        <td class="tg-btxf">{{$value['revision'] ?? ''}}</td>
+                        <td class="tg-btxf">{{$value['message'] ?? ''}}</td>
+                    </tr>
+                @endforeach
+            </tbody>
+        </table>
+
+        <br>
+    @endif
+
+    <p>{{ empty($failed) ? 'For your information, Below is updated Model Code from STX-I to PSI :' : 'Processed Model Code from STX-I to PSI :' }}</p>
 
     <table class="tg">
         <thead>

@@ -3,7 +3,9 @@
 namespace App\Http\Controllers\STXI\PC;
 
 use App\Http\Controllers\Controller;
+use Illuminate\Bus\Batch;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 
 use App\Jobs\STXI\PC\syncBOMToPSIQueue;
@@ -104,6 +106,21 @@ class autoSyncBOMtoPSIController extends Controller
 
     public function syncBOMbyItem($item)
     {
+        $proses = $this->buildBOMSyncJobs($item);
+
+        foreach ($proses['jobs'] as $job) {
+            $job->onQueue('syncPA100BOMToPSIItem');
+            dispatch($job);
+        }
+
+        return [
+            'message' => $proses['message'],
+            'data' => $proses['data'],
+        ];
+    }
+
+    private function buildBOMSyncJobs($item): array
+    {
         $runTime = date('Y-m-d H:i:s');
         $getDataPA100 = DB::connection('sqlsrv_mega_sme')
             ->select("SET NOCOUNT ON;exec Z_STXI_DOWNLOAD_PA100_BOM_FOR_SYNC_PSI 0, '" . $item . "'");
@@ -141,13 +158,15 @@ class autoSyncBOMtoPSIController extends Controller
             }
         }
 
+        $jobs = [];
         foreach ($getDataPA100 as $key => $value) {
-            syncBOMToPSIQueue::dispatch($value, $runTime)->onQueue('syncPA100BOMToPSIItem');
+            $jobs[] = new syncBOMToPSIQueue($value, $runTime);
         }
 
         return [
             'message' => 'Sync BOM Queued, Data to be updated : ' . count($getDataPA100),
-            'data' => isset($getListModelPart['EMAIL']) ? array_values($getListModelPart['EMAIL']) : []
+            'data' => isset($getListModelPart['EMAIL']) ? array_values($getListModelPart['EMAIL']) : [],
+            'jobs' => $jobs,
         ];
     }
 
@@ -192,21 +211,48 @@ class autoSyncBOMtoPSIController extends Controller
         $hasil = '';
 
         $dataSend = [];
+        $jobs = [];
         foreach ($request->data as $key => $value) {
-            $proses = $this->syncBOMbyItem($value);
+            $proses = $this->buildBOMSyncJobs($value);
 
-            // return $proses;
             // $proses['data'] is already a list of model rows; merging keeps the
             // payload flat (nesting it made the email template receive arrays
             // without a MODEL key).
             $dataSend = array_merge($dataSend, $proses['data'] ?? []);
+            $jobs = array_merge($jobs, $proses['jobs'] ?? []);
             $hasil .= "Item : {{$value}} - {{$proses['message']}}<br>";
         }
 
-        // Send Email Notif
-        syncBOMToPSINotifQueue::dispatch($dataSend, [
+        $mailTo = [
             'deny-rachmat@sumitronics.co.jp'
-        ],[])->onQueue('sendEmailQueue');
+        ];
+
+        if (count($jobs) === 0) {
+            syncBOMToPSINotifQueue::dispatch($dataSend, $mailTo, [])->onQueue('sendEmailQueue');
+
+            return $hasil;
+        }
+
+        Bus::batch($jobs)
+            ->allowFailures()
+            ->onQueue('syncPA100BOMToPSIItem')
+            ->finally(function (Batch $batch) use ($dataSend, $mailTo) {
+                $failed = DB::table('bom_sync_failed_items')
+                    ->where('batch_id', $batch->id)
+                    ->orderBy('id')
+                    ->get()
+                    ->map(function ($row) {
+                        return (array) $row;
+                    })
+                    ->all();
+
+                // Send the notification only after every sync job has finished.
+                syncBOMToPSINotifQueue::dispatch($dataSend, $mailTo, [], $failed)
+                    ->onQueue('sendEmailQueue');
+
+                DB::table('bom_sync_failed_items')->where('batch_id', $batch->id)->delete();
+            })
+            ->dispatch();
 
         return $hasil;
     }
