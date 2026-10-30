@@ -21,6 +21,7 @@ class DBConnectionCreateRequest extends FormRequest
             'p_u_username.required' => 'Username needed !',
             'mdm_host.required' => 'Connection Host required !',
             'mdm_host.unique' => 'This host already created !',
+            'mdm_port.integer' => 'Connection Port must be a number !',
             'mdm_name.required' => 'Connection name required !',
             'mdm_username.required' => 'Connection Username required !',
             'mdm_password.required' => 'Connection Password required !'
@@ -36,6 +37,7 @@ class DBConnectionCreateRequest extends FormRequest
         return [
             'p_u_username' => 'required',
             'mdm_host' => 'required|unique:sqlsrv_mrs.mrs_db_mstr',
+            'mdm_port' => 'nullable|integer',
             'mdm_name' => 'required',
             'mdm_username' => 'required',
             'mdm_password' => 'required',

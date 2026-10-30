@@ -12,7 +12,7 @@ trait ConnectionDBTraits
     public function masterConn($id, $dbname, $manualConn = []) {
 
         $driver = SqlDialect::doctrineDriver('sqlsrv_conn_dyn');
-        $port = config('database.connections.sqlsrv_conn_dyn.port');
+        $defaultPort = config('database.connections.sqlsrv_conn_dyn.port');
 
         if (!empty($id)) {
             $getConnTable = MRSDBConnMstr::where('id', $id)->first();
@@ -22,7 +22,7 @@ trait ConnectionDBTraits
                 'password' => (string)$getConnTable->mdm_password,
                 'host' => (string)$getConnTable->mdm_host,
                 'driver' => $driver,
-                'port' => $port,
+                'port' => !empty($getConnTable->mdm_port) ? $getConnTable->mdm_port : $defaultPort,
             ];
         } else {
             $connectionParams = [
@@ -31,7 +31,7 @@ trait ConnectionDBTraits
                 'password' => (string)$manualConn['password'],
                 'host' => (string)$manualConn['host'],
                 'driver' => $driver,
-                'port' => $port,
+                'port' => !empty($manualConn['port']) ? $manualConn['port'] : $defaultPort,
             ];
         }
 
@@ -48,7 +48,9 @@ trait ConnectionDBTraits
             Config::set("database.connections.sqlsrv_conn_dyn", [
                 'driver' => config('database.connections.sqlsrv_conn_dyn.driver', 'sqlsrv'),
                 "host" => $getConnTable->mdm_host,
-                "port" => config('database.connections.sqlsrv_conn_dyn.port'),
+                "port" => !empty($getConnTable->mdm_port)
+                    ? $getConnTable->mdm_port
+                    : config('database.connections.sqlsrv_conn_dyn.port'),
                 "database" => $dbname,
                 "username" => $getConnTable->mdm_username,
                 "password" => $getConnTable->mdm_password

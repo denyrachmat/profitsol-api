@@ -15,6 +15,7 @@ class MRSDBConnMstr extends Model
     protected $fillable = [
         'p_u_username',
         'mdm_host',
+        'mdm_port',
         'mdm_name',
         'mdm_username',
         'mdm_password',
