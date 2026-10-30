@@ -3,9 +3,7 @@
 namespace App\Http\Controllers\STXI\PC;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Bus\Batch;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -264,28 +262,28 @@ class autoSyncBOMtoPSIController extends Controller
             return $hasil;
         }
 
-        Bus::batch($jobs)
-            ->allowFailures()
-            ->onQueue('syncPA100BOMToPSIItem')
-            ->finally(function (Batch $batch) use ($dataSend, $mailTo, $prepFailed) {
-                $failed = DB::table('bom_sync_failed_items')
-                    ->where('batch_id', $batch->id)
-                    ->orderBy('id')
-                    ->get()
-                    ->map(function ($row) {
-                        return (array) $row;
-                    })
-                    ->all();
+        // A database queue bulk-inserts a whole Bus::batch in one statement,
+        // which blows past SQL Server's 2100-parameter limit for large syncs.
+        // Dispatch each job individually and use a run counter so the
+        // notification is sent only after the last job finishes.
+        $runId = (string) Str::uuid();
 
-                $failed = array_merge($prepFailed, $failed);
+        DB::table('bom_sync_runs')->insert([
+            'id' => $runId,
+            'total_jobs' => count($jobs),
+            'pending_jobs' => count($jobs),
+            'payload' => json_encode($dataSend, JSON_INVALID_UTF8_SUBSTITUTE),
+            'mail_to' => json_encode($mailTo),
+            'prep_failed' => json_encode($prepFailed, JSON_INVALID_UTF8_SUBSTITUTE),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
 
-                // Send the notification only after every sync job has finished.
-                syncBOMToPSINotifQueue::dispatch($dataSend, $mailTo, [], $failed)
-                    ->onQueue('sendEmailQueue');
-
-                DB::table('bom_sync_failed_items')->where('batch_id', $batch->id)->delete();
-            })
-            ->dispatch();
+        foreach ($jobs as $job) {
+            $job->runId = $runId;
+            $job->onQueue('syncPA100BOMToPSIItem');
+            dispatch($job);
+        }
 
         return $hasil;
     }

@@ -2,7 +2,6 @@
 
 namespace App\Jobs\STXI\PC;
 
-use Illuminate\Bus\Batchable;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -16,13 +15,13 @@ use App\Models\STXI\PC\BPSM_MSTR;
 
 class syncBOMToPSIQueue implements ShouldQueue
 {
-    use Batchable, Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
     public $tries = 5;
     public $backoff = [10, 30, 60, 120];
     public $timeout = 300;
 
-    public $data, $runTime;
+    public $data, $runTime, $runId;
     /**
      * Create a new job instance.
      */
@@ -166,20 +165,22 @@ class syncBOMToPSIQueue implements ShouldQueue
                 'BPSM_RUNTIME' => $this->runTime,
             ]);
         }
+
+        $this->finishRun();
     }
 
     /**
-     * Record the failed part so the batch callback can report it by name.
+     * Record the failed part so the run can report it by name.
      */
     public function failed(\Throwable $exception): void
     {
-        if (empty($this->batchId)) {
+        if (empty($this->runId)) {
             return;
         }
 
         try {
             DB::table('bom_sync_failed_items')->insert([
-                'batch_id' => $this->batchId,
+                'batch_id' => $this->runId,
                 'model_code' => $this->data['MODEL CODE'] ?? null,
                 'model_desc' => $this->data['MODEL DESC'] ?? null,
                 'part_code' => $this->data['MAIN PART CODE'] ?? null,
@@ -190,9 +191,69 @@ class syncBOMToPSIQueue implements ShouldQueue
             ]);
         } catch (\Throwable $e) {
             logger()->error('Failed to record BOM sync failure', [
-                'batch_id' => $this->batchId,
+                'run_id' => $this->runId,
                 'model_code' => $this->data['MODEL CODE'] ?? null,
                 'part_code' => $this->data['MAIN PART CODE'] ?? null,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        $this->finishRun();
+    }
+
+    /**
+     * Decrement the run counter and send the summary email when this was the
+     * last remaining job. The UPDATE ... OUTPUT keeps the decrement atomic so
+     * only one worker can finalize the run.
+     */
+    protected function finishRun(): void
+    {
+        if (empty($this->runId)) {
+            return;
+        }
+
+        try {
+            $row = DB::selectOne(
+                'UPDATE bom_sync_runs SET pending_jobs = pending_jobs - 1, updated_at = ? '
+                . 'OUTPUT INSERTED.pending_jobs AS remaining '
+                . 'WHERE id = ? AND pending_jobs > 0',
+                [now(), $this->runId]
+            );
+
+            if (empty($row) || (int) $row->remaining > 0) {
+                return;
+            }
+
+            $run = DB::table('bom_sync_runs')->where('id', $this->runId)->first();
+
+            if (empty($run)) {
+                return;
+            }
+
+            $failed = DB::table('bom_sync_failed_items')
+                ->where('batch_id', $this->runId)
+                ->orderBy('id')
+                ->get()
+                ->map(function ($item) {
+                    return (array) $item;
+                })
+                ->all();
+
+            $prepFailed = json_decode($run->prep_failed ?? '[]', true) ?: [];
+            $failed = array_merge($prepFailed, $failed);
+
+            syncBOMToPSINotifQueue::dispatch(
+                json_decode($run->payload ?? '[]', true) ?: [],
+                json_decode($run->mail_to ?? '[]', true) ?: [],
+                [],
+                $failed
+            )->onQueue('sendEmailQueue');
+
+            DB::table('bom_sync_failed_items')->where('batch_id', $this->runId)->delete();
+            DB::table('bom_sync_runs')->where('id', $this->runId)->delete();
+        } catch (\Throwable $e) {
+            logger()->error('Failed to finalize BOM sync run', [
+                'run_id' => $this->runId,
                 'error' => $e->getMessage(),
             ]);
         }
