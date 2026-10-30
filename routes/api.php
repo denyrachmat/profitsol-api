@@ -210,6 +210,15 @@ Route::group(['prefix' => 'dms'], function () {
     Route::get('documents/{id}/stream', [DocumentController::class, 'stream']);
     Route::get('documents/{id}/renditions', [DocumentController::class, 'renditions']);
     Route::post('documents/{id}/renditions/prepare', [DocumentController::class, 'prepareRenditions']);
+
+    // Move files/folders between folders.
+    Route::post('move', [DocumentController::class, 'move']);
+
+    // Version history.
+    Route::get('documents/{id}/versions', [DocumentController::class, 'versions']);
+    Route::post('documents/{id}/versions', [DocumentController::class, 'storeVersion']);
+    Route::get('documents/{id}/versions/{vid}/download', [DocumentController::class, 'downloadVersion']);
+    Route::post('documents/{id}/versions/{vid}/restore', [DocumentController::class, 'restoreVersion']);
     Route::resource('documents', DocumentController::class);
     Route::get('documents/getSourceOnly/{id}', [DocumentController::class, 'sourceOnly']);
 

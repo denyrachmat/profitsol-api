@@ -10,7 +10,9 @@ use Illuminate\Support\Str;
 
 use App\Traits\DMS\FolderDocumentTraits;
 use App\Models\DMS\DMSDocMstr;
+use App\Models\DMS\DMSDocVersion;
 use App\Models\DMS\DMSFolderMstr;
+use App\Models\DMS\DMSShareDet;
 use App\Jobs\DMS\GenerateDocumentThumbnail;
 
 class DocumentController extends BaseController
@@ -1176,6 +1178,496 @@ class DocumentController extends BaseController
     }
 
     /**
+     * Move selected files or folders into another folder (or to the root).
+     *
+     * POST dms/move { type: file|folder, ids: [...], dfm_id: <target|null> }
+     * Only items owned by the caller can be moved, into a target of the same
+     * owner and root, so the on-disk base path never changes.
+     */
+    public function move(Request $request)
+    {
+        $validated = $request->validate([
+            'type' => 'required|in:file,folder',
+            'ids' => 'required|array|min:1',
+            'dfm_id' => 'nullable',
+        ]);
+
+        $username = $request->header('username') ?: $request->input('p_u_username') ?: $request->input('username');
+
+        if (empty($username)) {
+            return $this->handleError('Unauthorized', [], 401);
+        }
+
+        $alias = $this->getAliasFolderbyAuthor($username, 'user');
+        $identities = array_values(array_unique([$username, $alias]));
+
+        $targetId = $validated['dfm_id'] ? (int) $validated['dfm_id'] : null;
+        $target = $targetId ? DMSFolderMstr::with('parentFolders')->find($targetId) : null;
+
+        if ($targetId && !$target) {
+            return $this->handleError('Target folder not found.', [], 404);
+        }
+
+        if ($target && !in_array($target->p_u_username, $identities, true)) {
+            return $this->handleError('You can only move items into your own folders.', [], 403);
+        }
+
+        $targetRoot = $target ? $target->dfm_root_mstr : null;
+        $targetPath = $target ? $this->pathCreator($target->toArray()) : '';
+
+        $moved = 0;
+        $errors = [];
+
+        foreach ($validated['ids'] as $rawId) {
+            $id = (int) $rawId;
+
+            if (!$id) {
+                continue;
+            }
+
+            try {
+                if ($validated['type'] === 'folder') {
+                    $item = DMSFolderMstr::with('parentFolders')->find($id);
+
+                    if (!$item) {
+                        $errors[] = "Folder #{$id} not found";
+                        continue;
+                    }
+
+                    if (!in_array($item->p_u_username, $identities, true)) {
+                        $errors[] = "Folder \"{$item->dfm_folder_name}\" is not yours";
+                        continue;
+                    }
+
+                    if ($target && $target->p_u_username !== $item->p_u_username) {
+                        $errors[] = "Folder \"{$item->dfm_folder_name}\" belongs to another owner";
+                        continue;
+                    }
+
+                    if ($targetRoot && $item->dfm_root_mstr !== $targetRoot) {
+                        $errors[] = "Folder \"{$item->dfm_folder_name}\" is in another root";
+                        continue;
+                    }
+
+                    // Cannot move a folder into itself or one of its descendants.
+                    if ($target && ($target->id === $item->id || $this->isFolderDescendantOf($target, $item->id))) {
+                        $errors[] = "Cannot move \"{$item->dfm_folder_name}\" into itself";
+                        continue;
+                    }
+
+                    $collision = DMSFolderMstr::where('p_u_username', $item->p_u_username)
+                        ->where('dfm_root_mstr', $item->dfm_root_mstr)
+                        ->where('dfm_parent_id', $targetId)
+                        ->where('id', '<>', $item->id)
+                        ->whereRaw('LOWER(dfm_folder_name) = ?', [mb_strtolower($item->dfm_folder_name)])
+                        ->exists();
+
+                    if ($collision) {
+                        $errors[] = "A folder \"{$item->dfm_folder_name}\" already exists in the target";
+                        continue;
+                    }
+
+                    $oldPath = $this->pathCreator($item->toArray());
+                    $newPath = ($targetPath !== '' ? $targetPath . '/' : '') . $item->dfm_folder_name;
+
+                    if (trim($oldPath, '/') !== trim($newPath, '/')) {
+                        $this->moveOnDisk(
+                            $item->p_u_username,
+                            $item->dfm_root_mstr,
+                            $oldPath,
+                            $newPath
+                        );
+                    }
+
+                    $item->update(['dfm_parent_id' => $targetId]);
+                    $moved++;
+                } else {
+                    $item = DMSDocMstr::with('folder.parentFolders')->find($id);
+
+                    if (!$item) {
+                        $errors[] = "File #{$id} not found";
+                        continue;
+                    }
+
+                    if (!in_array($item->p_u_username, $identities, true)) {
+                        $errors[] = "File \"{$item->ddm_doc_real_name}\" is not yours";
+                        continue;
+                    }
+
+                    if ($target && $target->p_u_username !== $item->p_u_username) {
+                        $errors[] = "File \"{$item->ddm_doc_real_name}\" belongs to another owner";
+                        continue;
+                    }
+
+                    if ($targetRoot && $item->dfm_root_mstr !== $targetRoot) {
+                        $errors[] = "File \"{$item->ddm_doc_real_name}\" is in another root";
+                        continue;
+                    }
+
+                    $collision = DMSDocMstr::where('p_u_username', $item->p_u_username)
+                        ->where('dfm_id', $targetId)
+                        ->where('id', '<>', $item->id)
+                        ->whereRaw('LOWER(ddm_doc_real_name) = ?', [mb_strtolower((string) $item->ddm_doc_real_name)])
+                        ->exists();
+
+                    if ($collision) {
+                        $errors[] = "A file \"{$item->ddm_doc_real_name}\" already exists in the target";
+                        continue;
+                    }
+
+                    $fileName = $item->ddm_doc_name ?: $item->ddm_doc_real_name;
+                    $oldFolderPath = !empty($item->folder) ? $this->pathCreator($item->folder->toArray()) : '';
+                    $oldPath = trim($oldFolderPath . '/' . $fileName, '/');
+                    $newPath = trim((($targetPath !== '' ? $targetPath . '/' : '') . $fileName), '/');
+
+                    if ($oldPath !== $newPath) {
+                        $this->moveOnDisk(
+                            $item->p_u_username,
+                            $item->dfm_root_mstr,
+                            $oldPath,
+                            $newPath
+                        );
+                    }
+
+                    $item->update(['dfm_id' => $targetId]);
+                    $moved++;
+                }
+            } catch (\Throwable $e) {
+                logger()->error('DMS move failed', [
+                    'type' => $validated['type'],
+                    'id' => $id,
+                    'target' => $targetId,
+                    'error' => $e->getMessage(),
+                ]);
+
+                $errors[] = $e->getMessage();
+            }
+        }
+
+        return $this->handleResponse([
+            'moved' => $moved,
+            'errors' => $errors,
+        ], $moved > 0 ? 'Moved successfully' : 'Nothing moved');
+    }
+
+    /**
+     * True when $folder is inside the tree of $ancestorId.
+     */
+    private function isFolderDescendantOf($folder, $ancestorId)
+    {
+        $current = $folder->dfm_parent_id ? DMSFolderMstr::find($folder->dfm_parent_id) : null;
+        $guard = 0;
+
+        while ($current && $guard++ < 200) {
+            if ((int) $current->id === (int) $ancestorId) {
+                return true;
+            }
+
+            $current = $current->dfm_parent_id ? DMSFolderMstr::find($current->dfm_parent_id) : null;
+        }
+
+        return false;
+    }
+
+    /**
+     * Move a file/folder on disk (paths are relative to the author's disk root).
+     */
+    private function moveOnDisk($author, $root, $oldPath, $newPath)
+    {
+        $disk = $this->getDiskAlias($author, $root);
+        $base = trim($this->getAliasFolderbyAuthor($author), '/');
+        $oldRel = trim($base . '/' . ltrim($oldPath, '/'), '/');
+        $newRel = trim($base . '/' . ltrim($newPath, '/'), '/');
+
+        if ($oldRel === $newRel) {
+            return;
+        }
+
+        if ($disk->directoryExists($oldRel)) {
+            $disk->move($oldRel, $newRel);
+            return;
+        }
+
+        if ($disk->exists($oldRel)) {
+            $disk->move($oldRel, $newRel);
+        }
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | Version history
+    |--------------------------------------------------------------------------
+    | `dms_doc_mstr` always holds the CURRENT file; older revisions live under
+    | {folder}/__versions/{ddm_id}/v{n}_{name} on the same disk/root.
+    */
+
+    public function versions(Request $request, $id)
+    {
+        $doc = DMSDocMstr::with('folder.parentFolders')->find($id);
+
+        if (!$doc) {
+            return $this->handleError('File not found', [], 404);
+        }
+
+        if (!$this->canReadDocument($doc, $request->header('username'))) {
+            return $this->handleError('You do not have access to this file.', [], 403);
+        }
+
+        $versions = DMSDocVersion::where('ddm_id', $doc->id)
+            ->orderByDesc('ddmv_no')
+            ->get();
+
+        return $this->handleResponse([
+            'current' => [
+                'doc_id' => (int) $doc->id,
+                'name' => $doc->ddm_doc_real_name,
+                'size' => (int) $doc->ddm_doc_size,
+                'updated_at' => $doc->updated_at,
+            ],
+            'versions' => $versions,
+        ], 'Data Found !');
+    }
+
+    public function storeVersion(Request $request, $id)
+    {
+        $request->validate([
+            'file' => 'required|file',
+            'note' => 'nullable|string|max:500',
+        ]);
+
+        $doc = DMSDocMstr::with('folder.parentFolders')->find($id);
+
+        if (!$doc) {
+            return $this->handleError('File not found', [], 404);
+        }
+
+        $username = $request->header('username') ?: $request->input('p_u_username') ?: $request->input('username');
+
+        if (!$this->canModifyDocument($doc, $username)) {
+            return $this->handleError('You do not have write access to this file.', [], 403);
+        }
+
+        $file = $request->file('file');
+        $base = trim($this->getAliasFolderbyAuthor($doc->p_u_username), '/');
+        $folderPath = !empty($doc->folder) ? $this->pathCreator($doc->folder->toArray()) : '';
+        $storedName = $doc->ddm_doc_name ?: $doc->ddm_doc_real_name;
+        $disk = $this->getDiskAlias($doc->p_u_username, $doc->dfm_root_mstr);
+
+        $currentRel = trim($base . '/' . ($folderPath !== '' ? $folderPath . '/' : '') . $storedName, '/');
+
+        if (!$disk->exists($currentRel)) {
+            return $this->handleError('The current file is missing on the storage.', [], 500);
+        }
+
+        $nextNo = (int) (DMSDocVersion::where('ddm_id', $doc->id)->max('ddmv_no') ?? 0);
+
+        // First new version: snapshot the current file as v1.
+        if ($nextNo === 0) {
+            $v1Name = 'v1_' . $storedName;
+            $v1Rel = $this->versionRelPath($base, $folderPath, $doc->id, $v1Name);
+
+            $disk->copy($currentRel, $v1Rel);
+
+            DMSDocVersion::create([
+                'ddm_id' => $doc->id,
+                'ddmv_no' => 1,
+                'ddmv_doc_name' => $storedName,
+                'ddmv_doc_real_name' => $doc->ddm_doc_real_name,
+                'ddmv_doc_size' => $doc->ddm_doc_size,
+                'ddmv_note' => 'Initial version',
+                'p_u_username' => $doc->p_u_username,
+            ]);
+
+            $nextNo = 1;
+        }
+
+        // Overwrite the current file (keeps its physical name so links and
+        // renditions keep working).
+        $dir = dirname($currentRel);
+        $disk->putFileAs($dir === '.' ? '' : $dir, $file, basename($currentRel));
+
+        $newNo = $nextNo + 1;
+
+        $doc->update([
+            'ddm_doc_real_name' => $file->getClientOriginalName(),
+            'ddm_doc_size' => $disk->size($currentRel),
+        ]);
+
+        $version = DMSDocVersion::create([
+            'ddm_id' => $doc->id,
+            'ddmv_no' => $newNo,
+            'ddmv_doc_name' => $storedName,
+            'ddmv_doc_real_name' => $file->getClientOriginalName(),
+            'ddmv_doc_size' => $disk->size($currentRel),
+            'ddmv_note' => $request->input('note'),
+            'p_u_username' => $username,
+        ]);
+
+        try {
+            GenerateDocumentThumbnail::dispatch($doc->id);
+        } catch (\Throwable $e) {
+            logger()->warning('DMS version thumbnail refresh failed: ' . $e->getMessage());
+        }
+
+        return $this->handleResponse($version, 'New version uploaded');
+    }
+
+    public function downloadVersion(Request $request, $id, $vid)
+    {
+        $doc = DMSDocMstr::with('folder.parentFolders')->find($id);
+
+        if (!$doc) {
+            return $this->handleError('File not found', [], 404);
+        }
+
+        if (!$this->canReadDocument($doc, $request->header('username'))) {
+            return $this->handleError('You do not have access to this file.', [], 403);
+        }
+
+        $version = DMSDocVersion::where('ddm_id', $doc->id)->find($vid);
+
+        if (!$version) {
+            return $this->handleError('Version not found', [], 404);
+        }
+
+        $base = trim($this->getAliasFolderbyAuthor($doc->p_u_username), '/');
+        $folderPath = !empty($doc->folder) ? $this->pathCreator($doc->folder->toArray()) : '';
+        $rel = $this->versionRelPath($base, $folderPath, $doc->id, 'v' . $version->ddmv_no . '_' . $version->ddmv_doc_name);
+
+        $disk = $this->getDiskAlias($doc->p_u_username, $doc->dfm_root_mstr);
+
+        if (!$disk->exists($rel)) {
+            return $this->handleError('Version file is missing on the storage.', [], 404);
+        }
+
+        return $disk->download($rel, $version->ddmv_doc_real_name ?: basename($rel));
+    }
+
+    public function restoreVersion(Request $request, $id, $vid)
+    {
+        $doc = DMSDocMstr::with('folder.parentFolders')->find($id);
+
+        if (!$doc) {
+            return $this->handleError('File not found', [], 404);
+        }
+
+        $username = $request->header('username') ?: $request->input('p_u_username') ?: $request->input('username');
+
+        if (!$this->canModifyDocument($doc, $username)) {
+            return $this->handleError('You do not have write access to this file.', [], 403);
+        }
+
+        $version = DMSDocVersion::where('ddm_id', $doc->id)->find($vid);
+
+        if (!$version) {
+            return $this->handleError('Version not found', [], 404);
+        }
+
+        $base = trim($this->getAliasFolderbyAuthor($doc->p_u_username), '/');
+        $folderPath = !empty($doc->folder) ? $this->pathCreator($doc->folder->toArray()) : '';
+        $storedName = $doc->ddm_doc_name ?: $doc->ddm_doc_real_name;
+        $currentRel = trim($base . '/' . ($folderPath !== '' ? $folderPath . '/' : '') . $storedName, '/');
+        $versionRel = $this->versionRelPath($base, $folderPath, $doc->id, 'v' . $version->ddmv_no . '_' . $version->ddmv_doc_name);
+
+        $disk = $this->getDiskAlias($doc->p_u_username, $doc->dfm_root_mstr);
+
+        if (!$disk->exists($versionRel)) {
+            return $this->handleError('Version file is missing on the storage.', [], 404);
+        }
+
+        $nextNo = (int) (DMSDocVersion::where('ddm_id', $doc->id)->max('ddmv_no') ?? 0);
+
+        // Snapshot the current content before replacing it (append-only history).
+        $snapshotName = 'v' . ($nextNo + 1) . '_' . $storedName;
+        $snapshotRel = $this->versionRelPath($base, $folderPath, $doc->id, $snapshotName);
+
+        if ($disk->exists($currentRel)) {
+            $disk->copy($currentRel, $snapshotRel);
+
+            DMSDocVersion::create([
+                'ddm_id' => $doc->id,
+                'ddmv_no' => $nextNo + 1,
+                'ddmv_doc_name' => $storedName,
+                'ddmv_doc_real_name' => $doc->ddm_doc_real_name,
+                'ddmv_doc_size' => $doc->ddm_doc_size,
+                'ddmv_note' => 'Snapshot before restoring v' . $version->ddmv_no,
+                'p_u_username' => $username,
+            ]);
+        }
+
+        $disk->copy($versionRel, $currentRel);
+
+        $doc->update([
+            'ddm_doc_real_name' => $version->ddmv_doc_real_name ?: $doc->ddm_doc_real_name,
+            'ddm_doc_size' => $disk->size($currentRel),
+        ]);
+
+        try {
+            GenerateDocumentThumbnail::dispatch($doc->id);
+        } catch (\Throwable $e) {
+            logger()->warning('DMS restore thumbnail refresh failed: ' . $e->getMessage());
+        }
+
+        return $this->handleResponse([
+            'restored_from' => (int) $version->ddmv_no,
+            'current_name' => $doc->fresh()->ddm_doc_real_name,
+        ], 'Version restored');
+    }
+
+    private function versionRelPath($base, $folderPath, $docId, $fileName)
+    {
+        return trim(
+            $base
+            . '/' . ($folderPath !== '' ? $folderPath . '/' : '')
+            . '__versions/' . $docId . '/' . $fileName,
+            '/'
+        );
+    }
+
+    private function canReadDocument($doc, $username)
+    {
+        if (empty($username)) {
+            return false;
+        }
+
+        $alias = $this->getAliasFolderbyAuthor($username, 'user');
+        $identities = array_values(array_unique(array_filter([$username, $alias])));
+
+        if (in_array($doc->p_u_username, $identities, true)) {
+            return true;
+        }
+
+        $audience = array_values(array_unique(array_merge(
+            ['all'],
+            $identities,
+            $this->roleShareTokens($identities)
+        )));
+
+        return DMSShareDet::where(function ($q) use ($doc) {
+            $q->where('ddm_id', $doc->id);
+
+            if (!empty($doc->dfm_id)) {
+                $q->orWhere('dfm_id', $doc->dfm_id);
+            }
+        })->whereIn('ddfus_p_u_username', $audience)->exists();
+    }
+
+    private function canModifyDocument($doc, $username)
+    {
+        if (empty($username)) {
+            return false;
+        }
+
+        $alias = $this->getAliasFolderbyAuthor($username, 'user');
+
+        if (in_array($doc->p_u_username, [$username, $alias], true)) {
+            return true;
+        }
+
+        return !empty($doc->folder) && $this->canModifyFolder($doc->folder, $username);
+    }
+
+    /**
      * Remove the specified resource from storage.
      *
      * @param  int  $id
@@ -1212,6 +1704,23 @@ class DocumentController extends BaseController
 
             if ($delete) {
                 DMSDocMstr::where('id', $value['id'])->delete();
+
+                // Drop the version history of the deleted file.
+                DMSDocVersion::where('ddm_id', $value['id'])->delete();
+
+                try {
+                    $base = trim($this->getAliasFolderbyAuthor($value['p_u_username']), '/');
+                    $folderPath = !empty($value['folder']) ? $this->pathCreator($value['folder']) : '';
+                    $versionsRel = trim($base . '/' . ($folderPath !== '' ? $folderPath . '/' : '') . '__versions/' . $value['id'], '/');
+
+                    $disk = $this->getDiskAlias($value['p_u_username'], $value['dfm_root_mstr']);
+
+                    if ($disk->directoryExists($versionsRel)) {
+                        $disk->deleteDirectory($versionsRel);
+                    }
+                } catch (\Throwable $e) {
+                    logger()->warning('DMS delete version folder failed: ' . $e->getMessage());
+                }
             }
 
             $deleteRealFiles[] = $delete;
