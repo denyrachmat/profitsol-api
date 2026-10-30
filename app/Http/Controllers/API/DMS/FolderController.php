@@ -407,7 +407,81 @@ class FolderController extends BaseController
      */
     public function update(Request $request, $id)
     {
-        //
+        $folder = DMSFolderMstr::with('parentFolders')->find($id);
+
+        if (!$folder) {
+            return $this->handleError('Folder not found', [], 404);
+        }
+
+        $username = $request->header('username') ?: $request->input('p_u_username') ?: $request->input('username');
+
+        if (empty($username)) {
+            return $this->handleError('Unauthorized', [], 401);
+        }
+
+        if (!$this->canModifyFolder($folder, $username)) {
+            return $this->handleError('You do not have write access to this shared folder.', [], 403);
+        }
+
+        $validated = $request->validate([
+            'dfm_folder_name' => 'required|string|max:200',
+        ]);
+
+        $newName = $this->sanitizeDmsName($validated['dfm_folder_name']);
+
+        if ($newName === '') {
+            return $this->handleError('Invalid folder name.', [], 422);
+        }
+
+        if ($newName === $folder->dfm_folder_name) {
+            return $this->handleResponse($folder, 'No change');
+        }
+
+        // Sibling collision (same parent + same owner).
+        $alreadyExists = DMSFolderMstr::where('p_u_username', $folder->p_u_username)
+            ->where('dfm_root_mstr', $folder->dfm_root_mstr)
+            ->where('dfm_parent_id', $folder->dfm_parent_id)
+            ->where('id', '<>', $folder->id)
+            ->whereRaw('LOWER(dfm_folder_name) = ?', [mb_strtolower($newName)])
+            ->exists();
+
+        if ($alreadyExists) {
+            return $this->handleError('A folder with that name already exists here.', [], 422);
+        }
+
+        $oldPath = $this->pathCreator($folder->toArray());
+        $parentPath = dirname($oldPath);
+        $parentPath = in_array($parentPath, ['.', '\\', '/', ''], true) ? '' : trim(str_replace('\\', '/', $parentPath), '/');
+        $newPath = ($parentPath !== '' ? $parentPath . '/' : '') . $newName;
+
+        try {
+            $author = $folder->p_u_username;
+            $root = $folder->dfm_root_mstr;
+            $base = trim($this->getAliasFolderbyAuthor($author), '/');
+
+            $disk = $this->getDiskAlias($author, $root);
+            $oldRel = trim($base . '/' . ltrim($oldPath, '/'), '/');
+            $newRel = trim($base . '/' . ltrim($newPath, '/'), '/');
+
+            // Keep the physical folder in sync; children follow automatically
+            // because their path is derived from the parent chain.
+            if ($disk->directoryExists($oldRel) && $oldRel !== $newRel) {
+                $disk->move($oldRel, $newRel);
+            }
+
+            $folder->update(['dfm_folder_name' => $newName]);
+        } catch (\Throwable $e) {
+            logger()->error('DMS folder rename failed', [
+                'folder_id' => $folder->id,
+                'old' => $oldPath,
+                'new' => $newPath,
+                'error' => $e->getMessage(),
+            ]);
+
+            return $this->handleError('Rename failed: ' . $e->getMessage(), [], 500);
+        }
+
+        return $this->handleResponse($folder->fresh(), 'Folder renamed');
     }
 
     /**

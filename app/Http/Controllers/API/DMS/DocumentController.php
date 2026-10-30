@@ -1108,14 +1108,71 @@ class DocumentController extends BaseController
         $validated = $request->validate([
             'ddm_title' => 'nullable|string|max:200',
             'ddm_desc' => 'nullable|string|max:1000',
+            'ddm_doc_real_name' => 'nullable|string|max:255',
         ]);
 
-        $doc->update([
+        $updates = [
             'ddm_title' => $validated['ddm_title'] ?? null,
             'ddm_desc' => $validated['ddm_desc'] ?? null,
-        ]);
+        ];
 
-        return $this->handleResponse($doc->fresh(), 'File details updated');
+        // Optional rename (display name; physical file only when it is stored
+        // under the real name, e.g. "source" roots).
+        if ($request->filled('ddm_doc_real_name')) {
+            $oldName = (string) $doc->ddm_doc_real_name;
+            $extension = pathinfo($oldName, PATHINFO_EXTENSION);
+            $newName = $this->sanitizeDmsName($validated['ddm_doc_real_name'], $extension);
+
+            if ($newName === '') {
+                return $this->handleError('Invalid file name.', [], 422);
+            }
+
+            if ($newName !== $oldName) {
+                $alreadyExists = DMSDocMstr::where('p_u_username', $doc->p_u_username)
+                    ->where('dfm_id', $doc->dfm_id)
+                    ->where('id', '<>', $doc->id)
+                    ->whereRaw('LOWER(ddm_doc_real_name) = ?', [mb_strtolower($newName)])
+                    ->exists();
+
+                if ($alreadyExists) {
+                    return $this->handleError('A file with that name already exists in this folder.', [], 422);
+                }
+
+                try {
+                    $path = !empty($doc->folder)
+                        ? $this->pathCreator($doc->folder->toArray())
+                        : '';
+                    [$disk, $fullPath] = $this->getFilePath(
+                        $doc->p_u_username,
+                        $path,
+                        $doc->ddm_doc_name ?: $oldName,
+                        $doc->dfm_root_mstr
+                    );
+
+                    if ($disk->exists($fullPath) && basename($fullPath) === $oldName) {
+                        $dir = dirname($fullPath);
+                        $newFullPath = ($dir !== '.' ? trim(str_replace('\\', '/', $dir), '/') . '/' : '') . $newName;
+                        $disk->move($fullPath, $newFullPath);
+                        $updates['ddm_doc_name'] = $newName;
+                    }
+                } catch (\Throwable $e) {
+                    logger()->error('DMS file rename failed', [
+                        'doc_id' => $doc->id,
+                        'old' => $oldName,
+                        'new' => $newName,
+                        'error' => $e->getMessage(),
+                    ]);
+
+                    return $this->handleError('Rename failed: ' . $e->getMessage(), [], 500);
+                }
+
+                $updates['ddm_doc_real_name'] = $newName;
+            }
+        }
+
+        $doc->update($updates);
+
+        return $this->handleResponse($doc->fresh(), 'File updated');
     }
 
     /**

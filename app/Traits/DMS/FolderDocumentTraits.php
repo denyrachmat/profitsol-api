@@ -403,6 +403,23 @@ trait FolderDocumentTraits
         ];
     }
 
+    /**
+     * Normalise a user-supplied file/folder name: no path separators, no
+     * characters Windows forbids, single spaces, extension preserved.
+     */
+    public function sanitizeDmsName($name, $extension = null)
+    {
+        $name = trim(str_replace(['/', '\\'], ' ', (string) $name));
+        $name = preg_replace('/[<>:"|?*\x00-\x1F]/', '', $name) ?? '';
+        $name = trim(preg_replace('/\s+/', ' ', $name) ?? '');
+
+        if ($extension && pathinfo($name, PATHINFO_EXTENSION) === '') {
+            $name .= '.' . ltrim((string) $extension, '.');
+        }
+
+        return trim($name);
+    }
+
     public function createNewFolder($author, $path, $root = '')
     {
         // return Config::get('filesystems.disks');
