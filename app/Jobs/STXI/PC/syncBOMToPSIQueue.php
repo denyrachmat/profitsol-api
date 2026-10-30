@@ -37,6 +37,8 @@ class syncBOMToPSIQueue implements ShouldQueue
      */
     public function handle(): void
     {
+        @set_time_limit(0);
+
         $cekData = BOMSTX_TBL::NoLock()
             ->where('MODEL_CODE', trim($this->data['MODEL CODE']))
             ->where('REVISION', trim($this->data['REVISION']))

@@ -7,6 +7,7 @@ use Illuminate\Bus\Batch;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 use App\Jobs\STXI\PC\syncBOMToPSIQueue;
 use App\Jobs\STXI\PC\syncDeletePSItoBOMQueue;
@@ -106,6 +107,8 @@ class autoSyncBOMtoPSIController extends Controller
 
     public function syncBOMbyItem($item)
     {
+        @set_time_limit(0);
+
         $proses = $this->buildBOMSyncJobs($item);
 
         foreach ($proses['jobs'] as $job) {
@@ -146,12 +149,19 @@ class autoSyncBOMtoPSIController extends Controller
             ->whereNull('APRVDT')
             ->delete();
 
+        $revisionCache = [];
         foreach ($getDataPA100 as $keyData => $valueData) {
-            $cekDataBOM = BOMSTX_TBL::where('MODEL_CODE', $valueData['MODEL CODE'])
-                // ->where('MAIN_PART_CODE', $valueData['MAIN PART CODE'])
-                ->where('REVISION', $valueData['REVISION'])
-                ->orderBy('TEN_UPDATE_DATE', 'asc')
-                ->first();
+            $revisionKey = $valueData['MODEL CODE'] . '|' . $valueData['REVISION'];
+
+            if (!array_key_exists($revisionKey, $revisionCache)) {
+                $revisionCache[$revisionKey] = BOMSTX_TBL::where('MODEL_CODE', $valueData['MODEL CODE'])
+                    // ->where('MAIN_PART_CODE', $valueData['MAIN PART CODE'])
+                    ->where('REVISION', $valueData['REVISION'])
+                    ->orderBy('TEN_UPDATE_DATE', 'asc')
+                    ->first();
+            }
+
+            $cekDataBOM = $revisionCache[$revisionKey];
 
             if (!empty($cekDataBOM) && $cekDataBOM->TEN_UPDATE_DATE <> $valueData['TEN_UPDATE_DATE']) {
                 $getDataPA100[$keyData]['REVISION'] = (float)$valueData['REVISION'] + 0.01;
@@ -208,19 +218,39 @@ class autoSyncBOMtoPSIController extends Controller
 
     public function syncWithoutJobs(Request $request)
     {
+        @set_time_limit(0);
+
         $hasil = '';
 
         $dataSend = [];
         $jobs = [];
+        $prepFailed = [];
         foreach ($request->data as $key => $value) {
-            $proses = $this->buildBOMSyncJobs($value);
+            try {
+                $proses = $this->buildBOMSyncJobs($value);
 
-            // $proses['data'] is already a list of model rows; merging keeps the
-            // payload flat (nesting it made the email template receive arrays
-            // without a MODEL key).
-            $dataSend = array_merge($dataSend, $proses['data'] ?? []);
-            $jobs = array_merge($jobs, $proses['jobs'] ?? []);
-            $hasil .= "Item : {{$value}} - {{$proses['message']}}<br>";
+                // $proses['data'] is already a list of model rows; merging keeps the
+                // payload flat (nesting it made the email template receive arrays
+                // without a MODEL key).
+                $dataSend = array_merge($dataSend, $proses['data'] ?? []);
+                $jobs = array_merge($jobs, $proses['jobs'] ?? []);
+                $hasil .= "Item : {{$value}} - {{$proses['message']}}<br>";
+            } catch (\Throwable $e) {
+                logger()->error('BOM sync preparation failed', [
+                    'item' => $value,
+                    'error' => $e->getMessage(),
+                ]);
+
+                $prepFailed[] = [
+                    'model_code' => $value,
+                    'model_desc' => null,
+                    'part_code' => null,
+                    'revision' => null,
+                    'message' => Str::limit($e->getMessage(), 1000),
+                ];
+
+                $hasil .= "Item : {{$value}} - FAILED : {{$e->getMessage()}}<br>";
+            }
         }
 
         $mailTo = [
@@ -228,7 +258,8 @@ class autoSyncBOMtoPSIController extends Controller
         ];
 
         if (count($jobs) === 0) {
-            syncBOMToPSINotifQueue::dispatch($dataSend, $mailTo, [])->onQueue('sendEmailQueue');
+            syncBOMToPSINotifQueue::dispatch($dataSend, $mailTo, [], $prepFailed)
+                ->onQueue('sendEmailQueue');
 
             return $hasil;
         }
@@ -236,7 +267,7 @@ class autoSyncBOMtoPSIController extends Controller
         Bus::batch($jobs)
             ->allowFailures()
             ->onQueue('syncPA100BOMToPSIItem')
-            ->finally(function (Batch $batch) use ($dataSend, $mailTo) {
+            ->finally(function (Batch $batch) use ($dataSend, $mailTo, $prepFailed) {
                 $failed = DB::table('bom_sync_failed_items')
                     ->where('batch_id', $batch->id)
                     ->orderBy('id')
@@ -245,6 +276,8 @@ class autoSyncBOMtoPSIController extends Controller
                         return (array) $row;
                     })
                     ->all();
+
+                $failed = array_merge($prepFailed, $failed);
 
                 // Send the notification only after every sync job has finished.
                 syncBOMToPSINotifQueue::dispatch($dataSend, $mailTo, [], $failed)

@@ -415,6 +415,10 @@ return [
             'charset' => 'utf8',
             'prefix' => '',
             'prefix_indexes' => true,
+            'login_timeout' => (int) env('DB_PSI_ENG_LOGIN_TIMEOUT', 10),
+            'options' => extension_loaded('pdo_sqlsrv') ? [
+                \PDO::SQLSRV_ATTR_QUERY_TIMEOUT => (int) env('DB_PSI_ENG_QUERY_TIMEOUT', 60),
+            ] : [],
         ],
 
         'sqlsrv_conn_dyn' => [
