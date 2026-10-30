@@ -1103,6 +1103,21 @@ class FormController extends BaseController
                             ->whereNull('pgFilter.deleted_at');
                     });
                 }
+
+                // Category mapping: hide posts that belong to a category the
+                // viewer is not allowed to see (fail closed).
+                $hiddenCategories = \App\Support\CategoryAccess::hiddenCategories($request->header('username'));
+
+                if (!empty($hiddenCategories)) {
+                    $dataBuild->whereNotExists(function ($sub) use ($hiddenCategories) {
+                        $sub->select(DB::raw(1))
+                            ->from('STX_PORTAL.dbo.portal_gencode_mstr as pgHidden')
+                            ->whereColumn('pgHidden.pgm_value', 'cms_form_mstr_title.id')
+                            ->where('pgHidden.pgm_code', 'FP_TAGS_LIST')
+                            ->whereIn('pgHidden.pgm_value2', $hiddenCategories)
+                            ->whereNull('pgHidden.deleted_at');
+                    });
+                }
             }
 
             if (count($filter) > 0) {
@@ -2783,6 +2798,17 @@ PROMPT;
                             $getTags[] = $tagItem['tags'];
                         }
                     }
+                }
+
+                // Category mapping: a post in a category the viewer may not see
+                // must not be reachable by direct link either.
+                $hiddenCategories = \App\Support\CategoryAccess::hiddenCategories($username);
+
+                if (!empty($hiddenCategories) && count(array_intersect($getTags, $hiddenCategories)) > 0) {
+                    return response([
+                        'status' => false,
+                        'message' => 'You do not have access to this page.',
+                    ], 403);
                 }
 
                 $getHashTagsData = $this->getDataGencode(

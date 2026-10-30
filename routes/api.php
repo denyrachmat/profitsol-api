@@ -164,6 +164,7 @@ Route::group(['prefix' => 'fpmanager'], function () {
     Route::get('categoryMappings', [FrontPageController::class, 'getCategoryMappings']);
     Route::post('categoryMappings', [FrontPageController::class, 'saveCategoryMapping']);
     Route::delete('categoryMappings/{key}', [FrontPageController::class, 'deleteCategoryMapping']);
+    Route::get('visibleCategories', [FrontPageController::class, 'visibleCategories']);
 
     Route::post('subscribe', [FrontPageController::class, 'subscribePosts']);
     Route::post('subscribeAllow', [FrontPageController::class, 'subscribe']);

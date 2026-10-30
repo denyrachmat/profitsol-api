@@ -1270,6 +1270,24 @@ class FrontPageController extends BaseController
         return $this->handleResponse(['deleted' => $deleted], 'Mapping deleted');
     }
 
+    /**
+     * Categories the current user is allowed to see (used by the front page to
+     * hide restricted category chips/links).
+     */
+    public function visibleCategories(Request $request)
+    {
+        $categories = PortalGencode::where('pgm_code', 'FP_POST_TAGS')
+            ->pluck('pgm_value')
+            ->filter()
+            ->values()
+            ->all();
+
+        return $this->handleResponse(
+            \App\Support\CategoryAccess::visibleCategories($request->header('username'), $categories),
+            'Data Found !'
+        );
+    }
+
     public function getNavAssignedDMS()
     {
         $data = $this->getDataGencode('FP_NAV', ['pgm_desc3' => '1'], [
