@@ -160,6 +160,11 @@ Route::group(['prefix' => 'fpmanager'], function () {
     Route::get('getNavAssignedDMS', [FrontPageController::class, 'getNavAssignedDMS']);
     Route::post('saveDMStoFrontPage', [FrontPageController::class, 'saveDMStoFrontPage']);
 
+    // Category -> users/roles mapping (which users may view a category).
+    Route::get('categoryMappings', [FrontPageController::class, 'getCategoryMappings']);
+    Route::post('categoryMappings', [FrontPageController::class, 'saveCategoryMapping']);
+    Route::delete('categoryMappings/{key}', [FrontPageController::class, 'deleteCategoryMapping']);
+
     Route::post('subscribe', [FrontPageController::class, 'subscribePosts']);
     Route::post('subscribeAllow', [FrontPageController::class, 'subscribe']);
     Route::post('unsubscribe', [FrontPageController::class, 'unsubscribe']);

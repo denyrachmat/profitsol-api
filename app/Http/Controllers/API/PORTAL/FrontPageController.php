@@ -1131,6 +1131,145 @@ class FrontPageController extends BaseController
         return $this->handleResponse($newPost, 'Post copied successfully');
     }
 
+    /**
+     * Grouped category mappings: one entry per mapping key, with the categories
+     * and the target users/roles it applies to.
+     *
+     * Stored in PortalGencode as FP_CATEGORY_MAPPING rows:
+     *   pgm_value  = mapping key (slug)
+     *   pgm_desc   = label
+     *   pgm_value2 = category name
+     *   pgm_value3 = user email OR "role:<id>"
+     */
+    public function getCategoryMappings()
+    {
+        $rows = PortalGencode::where('pgm_code', 'FP_CATEGORY_MAPPING')
+            ->orderBy('pgm_value')
+            ->get(['id', 'pgm_value', 'pgm_desc', 'pgm_value2', 'pgm_value3']);
+
+        $grouped = [];
+
+        foreach ($rows as $row) {
+            $key = trim((string) $row->pgm_value);
+
+            if ($key === '') {
+                continue;
+            }
+
+            if (!isset($grouped[$key])) {
+                $grouped[$key] = [
+                    'key' => $key,
+                    'label' => $row->pgm_desc ?: $key,
+                    'categories' => [],
+                    'users' => [],
+                    'roles' => [],
+                ];
+            }
+
+            $category = trim((string) $row->pgm_value2);
+            if ($category !== '') {
+                $grouped[$key]['categories'][] = $category;
+            }
+
+            $target = trim((string) $row->pgm_value3);
+            if ($target !== '') {
+                if (str_starts_with($target, 'role:')) {
+                    $grouped[$key]['roles'][] = substr($target, 5);
+                } else {
+                    $grouped[$key]['users'][] = $target;
+                }
+            }
+        }
+
+        foreach ($grouped as &$item) {
+            $item['categories'] = array_values(array_unique($item['categories']));
+            $item['users'] = array_values(array_unique($item['users']));
+            $item['roles'] = array_values(array_unique($item['roles']));
+            $item['users_count'] = count($item['users']);
+            $item['roles_count'] = count($item['roles']);
+            $item['categories_count'] = count($item['categories']);
+        }
+        unset($item);
+
+        return $this->handleResponse(array_values($grouped), 'Data Found !');
+    }
+
+    /**
+     * Create or replace one category mapping (same key = replace).
+     */
+    public function saveCategoryMapping(Request $request)
+    {
+        $validated = $request->validate([
+            'key' => 'nullable|string|max:150',
+            'label' => 'nullable|string|max:200',
+            'categories' => 'array',
+            'categories.*' => 'string',
+            'users' => 'array',
+            'users.*' => 'string',
+            'roles' => 'array',
+        ]);
+
+        $label = trim((string) ($validated['label'] ?? ''));
+        $key = trim((string) ($validated['key'] ?? ''));
+        $key = $key !== '' ? Str::slug($key) : Str::slug($label);
+
+        if ($key === '') {
+            return $this->handleError('Mapping key/label is required.', [], 422);
+        }
+
+        $categories = array_values(array_unique(array_filter(array_map('trim', $validated['categories'] ?? []))));
+
+        $targets = array_values(array_unique(array_filter(array_map('trim', $validated['users'] ?? []))));
+        foreach (array_values(array_unique($validated['roles'] ?? [])) as $roleId) {
+            $roleId = trim((string) $roleId);
+            if ($roleId !== '') {
+                $targets[] = 'role:' . $roleId;
+            }
+        }
+        $targets = array_values(array_unique($targets));
+
+        if (empty($categories) || empty($targets)) {
+            return $this->handleError('Select at least one category and one user or role.', [], 422);
+        }
+
+        // Replace the whole mapping (edit-safe: removed combinations disappear).
+        PortalGencode::where('pgm_code', 'FP_CATEGORY_MAPPING')
+            ->where('pgm_value', $key)
+            ->forceDelete();
+
+        $created = 0;
+
+        foreach ($targets as $target) {
+            foreach ($categories as $category) {
+                PortalGencode::create([
+                    'pgm_code' => 'FP_CATEGORY_MAPPING',
+                    'pgm_value' => $key,
+                    'pgm_desc' => $label !== '' ? $label : $key,
+                    'pgm_value2' => $category,
+                    'pgm_value3' => $target,
+                    'pgm_created_by' => $request->header('username'),
+                ]);
+
+                $created++;
+            }
+        }
+
+        return $this->handleResponse([
+            'key' => $key,
+            'label' => $label !== '' ? $label : $key,
+            'rows' => $created,
+        ], 'Mapping saved successfully');
+    }
+
+    public function deleteCategoryMapping($key)
+    {
+        $deleted = PortalGencode::where('pgm_code', 'FP_CATEGORY_MAPPING')
+            ->where('pgm_value', $key)
+            ->forceDelete();
+
+        return $this->handleResponse(['deleted' => $deleted], 'Mapping deleted');
+    }
+
     public function getNavAssignedDMS()
     {
         $data = $this->getDataGencode('FP_NAV', ['pgm_desc3' => '1'], [
