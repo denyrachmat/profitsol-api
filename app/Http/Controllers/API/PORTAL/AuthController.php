@@ -88,7 +88,14 @@ class AuthController extends BaseController
 
             // return $getRolesGroup;
 
-            $success['token'] = $auth->createToken('LaravelSanctumAuth')->plainTextToken;
+            // Login lifetime: "keep me signed in" uses the longer TTL.
+            $remember = (bool) $request->remember;
+            $hours = (float) config($remember ? 'portal.auth_remember_hours' : 'portal.auth_token_hours', $remember ? 24 : 6);
+            $expiresAt = now()->addMinutes(max(1, (int) round($hours * 60)));
+
+            $success['token'] = $auth->createToken('LaravelSanctumAuth', ['*'], $expiresAt)->plainTextToken;
+            $success['expires_at'] = $expiresAt->toIso8601String();
+            $success['rememberme'] = $remember;
             $success['username'] = $auth->username;
             $success['user_det'] = $dataUsers->det;
             $success['edu'] = $edu;
@@ -247,6 +254,26 @@ class AuthController extends BaseController
         $message = $response == Password::RESET_LINK_SENT ? 'Mail send successfully' : 'Something went wrong, please contact administrator !!';
 
         return $this->handleResponse($response, $message);
+    }
+
+    /**
+     * Revoke the token used for this request (called on logout).
+     */
+    public function logout(Request $request)
+    {
+        $bearer = $request->bearerToken();
+
+        if (!empty($bearer)) {
+            \Laravel\Sanctum\PersonalAccessToken::findToken($bearer)?->delete();
+        }
+
+        try {
+            Auth::logout();
+        } catch (\Throwable $e) {
+            // Session guard may not be active for token-only clients.
+        }
+
+        return $this->handleResponse([], 'Logged out');
     }
 
     public function change_password(Request $request)

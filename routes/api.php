@@ -108,6 +108,8 @@ Route::group(['prefix' => 'portal' /* , 'middleware' => ['auth:sanctum','verifie
 
     Route::resource('roles', RoleController::class);
     Route::post('change-password', [AuthController::class, 'change_password']);
+    // Revoke the current Sanctum token (login lifetime / logout).
+    Route::post('logout', [AuthController::class, 'logout']);
 
     // Dashboard
     Route::post('profile', [ProfileController::class, 'store'])->middleware('verified');

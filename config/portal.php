@@ -29,4 +29,15 @@ return [
         FILTER_VALIDATE_BOOLEAN
     ),
 
+    /*
+    |--------------------------------------------------------------------------
+    | Login session length (hours)
+    |--------------------------------------------------------------------------
+    | The Sanctum token issued at login expires after this many hours.
+    | "Keep me signed in" on the login page uses the longer value.
+    */
+    'auth_token_hours' => (float) env('AUTH_TOKEN_TTL_HOURS', 6),
+
+    'auth_remember_hours' => (float) env('AUTH_REMEMBER_TTL_HOURS', 24),
+
 ];
