@@ -110,6 +110,8 @@ Route::group(['prefix' => 'portal' /* , 'middleware' => ['auth:sanctum','verifie
     Route::post('change-password', [AuthController::class, 'change_password']);
     // Revoke the current Sanctum token (login lifetime / logout).
     Route::post('logout', [AuthController::class, 'logout']);
+    // Slide a still-valid token's expiry forward ("extend session" prompt).
+    Route::post('extend-session', [AuthController::class, 'extendSession']);
 
     // Dashboard
     Route::post('profile', [ProfileController::class, 'store'])->middleware('verified');

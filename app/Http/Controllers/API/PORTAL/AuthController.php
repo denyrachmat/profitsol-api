@@ -276,6 +276,41 @@ class AuthController extends BaseController
         return $this->handleResponse([], 'Logged out');
     }
 
+    /**
+     * Slide the expiry of the token used for this request forward.
+     * Only a still-valid token can be extended; expired tokens must sign in again.
+     */
+    public function extendSession(Request $request)
+    {
+        $bearer = $request->bearerToken();
+        $token = !empty($bearer)
+            ? \Laravel\Sanctum\PersonalAccessToken::findToken($bearer)
+            : null;
+
+        if (!$token || ($token->expires_at && $token->expires_at->isPast())) {
+            return $this->handleError('Your session has expired. Please sign in again.', [
+                'session' => ['expired'],
+            ], 401);
+        }
+
+        $hours = (float) config('portal.auth_token_hours', 6);
+
+        if ($token->expires_at && $token->created_at) {
+            $originalMinutes = $token->created_at->diffInMinutes($token->expires_at);
+
+            if ($originalMinutes > (float) config('portal.auth_token_hours', 6) * 60) {
+                $hours = (float) config('portal.auth_remember_hours', 24);
+            }
+        }
+
+        $expiresAt = now()->addMinutes(max(1, (int) round($hours * 60)));
+        $token->forceFill(['expires_at' => $expiresAt])->save();
+
+        return $this->handleResponse([
+            'expires_at' => $expiresAt->toIso8601String(),
+        ], 'Session extended');
+    }
+
     public function change_password(Request $request)
     {
         $input = $request->all();
