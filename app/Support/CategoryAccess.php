@@ -19,6 +19,18 @@ class CategoryAccess
      */
     public static function hiddenCategories(?string $username): array
     {
+        // Off by default: the front page (pages + posts) stays public and the
+        // mapping is informational. Enable with CATEGORY_MAPPING_ENFORCE=true.
+        if (!config('portal.category_mapping_enforce', false)) {
+            return [];
+        }
+
+        // Anonymous visitors are never restricted by the mapping (only pages
+        // with an explicit role allowlist are gated).
+        if (trim((string) $username) === '') {
+            return [];
+        }
+
         $rows = PortalGencode::where('pgm_code', 'FP_CATEGORY_MAPPING')
             ->get(['pgm_value2', 'pgm_value3']);
 
