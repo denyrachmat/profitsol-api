@@ -45,9 +45,12 @@ class SyncCirTentoOldDMS implements ShouldQueue
 
         logger()->info("SyncCirTentoOldDMS job started | ten={$ten} | secTen={$this->secTenNo} | data=" . json_encode($this->data));
         try {
-            if (isset($this->data['username']) && !empty($this->data['username'])) {
-                logger()->info("SyncCirTentoOldDMS using sendToDMSNew | ten={$ten} | user={$this->data['username']}");
-                $this->sendToDMSNew($ten, $this->data['mail_date'], $this->data['username']);
+            $username = trim((string) ($this->data['username'] ?? ''));
+            $invalidUsername = $username === '' || in_array(strtolower($username), ['undefined', 'null', 'nan'], true);
+
+            if (!$invalidUsername) {
+                logger()->info("SyncCirTentoOldDMS using sendToDMSNew | ten={$ten} | user={$username}");
+                $this->sendToDMSNew($ten, $this->data['mail_date'], $username);
             } else {
                 logger()->info("SyncCirTentoOldDMS username EMPTY, falling back to sendToDMS (old DMS flow, no AMS approval!) | ten={$ten}");
                 $this->sendToDMS($ten, $this->data['mail_date']);
@@ -554,18 +557,30 @@ class SyncCirTentoOldDMS implements ShouldQueue
                     CircularTenMstr::where('CIRTEN_TENIEI', $ten)->update([
                         'CIRTEN_DMS_DOC_ID' => json_encode($uploadResult)
                     ]);
-                } else {
-                    logger()->warning("SyncCirTentoOldDMS approval sent but no DMS doc id returned, keeping CIRTEN_DMS_DOC_ID untouched | ten=$ten");
+
+                    logger()->info("SyncCirTentoOldDMS finished OK, notifications sent | ten=$ten | uploadResult=" . json_encode($uploadResult));
+
+                    Redis::publish('portalv2', json_encode([
+                        'app' => 'cirten',
+                        'message' => 'TEN ' . $this->data['ten'] . ' : has been uploaded to DMS, please check DMS Apps !',
+                        'type' => 'green',
+                        'status' => 'success',
+                        'check' => $uploadResult,
+                        'data' => [
+                            'secTenNo' => $this->secTenNo ?: ($this->data['ten'] ?? ''),
+                        ]
+                    ]));
+
+                    return;
                 }
 
-                logger()->info("SyncCirTentoOldDMS finished OK, notifications sent | ten=$ten | uploadResult=" . json_encode($uploadResult));
+                logger()->warning("SyncCirTentoOldDMS approval sent but no DMS doc id returned, keeping CIRTEN_DMS_DOC_ID untouched | ten=$ten");
 
                 Redis::publish('portalv2', json_encode([
                     'app' => 'cirten',
-                    'message' => 'TEN ' . $this->data['ten'] . ' : has been uploaded to DMS, please check DMS Apps !',
-                    'type' => 'green',
-                    'status' => 'success',
-                    'check' => $uploadResult,
+                    'message' => 'TEN ' . $this->data['ten'] . ' : approval sent, but FAILED to upload the document to DMS. Please check the AMS attachment/DMS connection.',
+                    'type' => 'red',
+                    'status' => 'failed',
                     'data' => [
                         'secTenNo' => $this->secTenNo ?: ($this->data['ten'] ?? ''),
                     ]

@@ -61,6 +61,8 @@ class CirtenUpdateController extends BaseController
     {
         $hasil = [];
 
+        $requestUsername = $this->normalizeTenUsername($request->input('username'));
+
         foreach ($request->data as $key => $value) {
             $file = $value['path'] . '/' . $value['tenNum'] . '.xlsx';
             $filehtm = $value['path'] . '/' . $value['tenNumEpson'] . '.htm';
@@ -80,7 +82,7 @@ class CirtenUpdateController extends BaseController
                     $value['tenNumEpson'],
                     2,
                     $file,
-                    $request->has('username') ? $request->username : 'deny-rachmat@sumitronics.co.jp'
+                    $requestUsername
                 );
 
                 Excel::import($importer, $file, 'la_bim');
@@ -163,6 +165,21 @@ class CirtenUpdateController extends BaseController
     }
 
     /**
+     * The BIM app gets its username from the URL. Keep an invalid value
+     * ("undefined"/"null"/empty) from becoming an AMS sender or a DMS owner.
+     */
+    private function normalizeTenUsername($username): string
+    {
+        $username = trim((string) $username);
+
+        if ($username === '' || in_array(strtolower($username), ['undefined', 'null', 'nan'], true)) {
+            return env('CIRTEN_DEFAULT_SENDER', 'deny-rachmat@sumitronics.co.jp');
+        }
+
+        return $username;
+    }
+
+    /**
      * Display the specified resource.
      */
     public function show(string $id)
@@ -176,6 +193,8 @@ class CirtenUpdateController extends BaseController
      */
     public function resubmitCirten(string $id, string $username = '')
     {
+        $username = $this->normalizeTenUsername($username);
+
         $cirtenMstr = CircularTenMstr::where('CIRTEN_NO', $id)->first();
 
         if (!empty($cirtenMstr)) {

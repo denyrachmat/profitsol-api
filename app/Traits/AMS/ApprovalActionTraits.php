@@ -914,10 +914,20 @@ trait ApprovalActionTraits
                 $expForExt = explode('.', $filename);
                 $getExt = $expForExt[count($expForExt) - 1];
 
+                // Guzzle treats an UploadedFile as a SplFileInfo and would send
+                // its *path string* as the part body. Send the real stream so
+                // the DMS receives the file contents.
+                $fileContents = $file;
+                if ($file instanceof \Symfony\Component\HttpFoundation\File\UploadedFile || $file instanceof \SplFileInfo) {
+                    $realPath = method_exists($file, 'getRealPath') ? $file->getRealPath() : false;
+                    $fileContents = \GuzzleHttp\Psr7\Utils::tryFopen($realPath ?: $file->getPathname(), 'r');
+                }
+
                 $multipart['multipart'][] = [
                     'name' => 'file',
-                    'contents' => $file,
-                    'headers' => ['Content-Type' => $file->getMimeType()]
+                    'contents' => $fileContents,
+                    'filename' => $filename,
+                    'headers' => ['Content-Type' => $file->getMimeType() ?: 'application/octet-stream']
                 ];
 
                 $multipart['multipart'][] = [
