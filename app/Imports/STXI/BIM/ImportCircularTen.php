@@ -245,12 +245,16 @@ class ImportCircularTen implements ToModel
 
             if (!empty($getListItemFromTenList->models) && count($getListItemFromTenList->models) > 0) {
                 foreach ($getListItemFromTenList->models as $keyMdl => $valueMdl) {
+                    // The TEN list often stores the short new model ("46310"),
+                    // while the item master uses the full code ("213463100").
+                    $resolvedItem = $this->resolveFullItemCode($valueMdl->CTID_ITEMCDNEW);
+
                     CircularTenModelDet::updateOrCreate([
                         'CM_ID' => $storedTen->id,
-                        'CIM_ITMCD' => $valueMdl->CTID_ITEMCDNEW,
+                        'CIM_ITMCD' => $resolvedItem,
                     ], [
                         'CM_ID' => $storedTen->id,
-                        'CIM_ITMCD' => $valueMdl->CTID_ITEMCDNEW,
+                        'CIM_ITMCD' => $resolvedItem,
                     ]);
                 }
             }
@@ -335,12 +339,14 @@ class ImportCircularTen implements ToModel
 
                 if (!empty($getListItemFromTenList->models) && count($getListItemFromTenList->models) > 0) {
                     foreach ($getListItemFromTenList->models as $keyMdl => $valueMdl) {
+                        $resolvedItem = $this->resolveFullItemCode($valueMdl->CTID_ITEMCDNEW);
+
                         CircularTenModelDet::updateOrCreate([
                             'CM_ID' => $storedTen->id,
-                            'CIM_ITMCD' => $valueMdl->CTID_ITEMCDNEW,
+                            'CIM_ITMCD' => $resolvedItem,
                         ], [
                             'CM_ID' => $storedTen->id,
-                            'CIM_ITMCD' => $valueMdl->CTID_ITEMCDNEW,
+                            'CIM_ITMCD' => $resolvedItem,
                         ]);
                     }
                 } else {
@@ -407,53 +413,101 @@ class ImportCircularTen implements ToModel
 
     function getItemMaster($item, $itemAlt)
     {
-        if (!empty($item)) {
+        if (empty($item)) {
+            return [];
+        }
+
+        $selectCols = [
+            'MITM_ITMCD',
+            'MITM_ITMD1',
+            'MITM_STKUOM',
+            'MITM_SPTNO',
+            'MITM_SUPCD',
+            'MITM_ITMTY'
+        ];
+
+        $getDataItem = DB::connection('sqlsrv_mega_sme')->table('MITM_TBL')
+            ->select($selectCols)
+            ->where('MITM_ITMCD', 'like', $item . '%')
+            ->whereNotNull('MITM_ITMTY')
+            ->get();
+
+        // Short model codes (e.g. TEN new code "46310") are not a full item
+        // prefix; the actual item is "213463100". Fall back to a contains
+        // match and prefer SMT/VST/KAI suppliers below.
+        if (count($getDataItem) === 0) {
             $getDataItem = DB::connection('sqlsrv_mega_sme')->table('MITM_TBL')
-                ->select(
-                    'MITM_ITMCD',
-                    'MITM_ITMD1',
-                    'MITM_STKUOM',
-                    'MITM_SPTNO',
-                    'MITM_SUPCD',
-                    'MITM_ITMTY'
-                )
-                ->where('MITM_ITMCD', 'like', $item . '%')
+                ->select($selectCols)
+                ->where('MITM_ITMCD', 'like', '%' . $item . '%')
                 ->whereNotNull('MITM_ITMTY')
                 ->get();
+        }
 
-            if (count($getDataItem) > 0) {
-                $listSubcon = [];
-                $items = [];
-                foreach ($getDataItem as $keyItem => $value) {
-                    $items[] = trim($value->MITM_ITMCD);
-                    $getSubcon = empty($value->MITM_SUPCD)
-                        ? substr(trim($value->MITM_ITMTY), 0, 3)
-                        : substr(trim($value->MITM_SUPCD), 0, 3);
+        if (count($getDataItem) > 0) {
+            $listSubcon = [];
+            $items = [];
+            $model = null;
 
-                    if (!empty($getSubcon) && ($getSubcon == 'SMT' || $getSubcon == 'VST' || $getSubcon == 'KAI')) {
-                        $getSubcons = trim($getSubcon);
-                    }
+            foreach ($getDataItem as $keyItem => $value) {
+                $items[] = trim($value->MITM_ITMCD);
+                $getSubcon = empty($value->MITM_SUPCD)
+                    ? substr(trim($value->MITM_ITMTY), 0, 3)
+                    : substr(trim($value->MITM_SUPCD), 0, 3);
 
-                    if (isset($getSubcons)) {
-                        $listSubcon[$getSubcons] = $getSubcons;
-                    }
-                }
-
-                return [
-                    'model' => $items[0],
-                    'valmodel' => $item,
-                    'cekItem' => $getDataItem,
-                    'listSub' => $listSubcon
-                ];
-            } else {
-                if (!empty($itemAlt)) {
-                    return $this->getItemMaster($itemAlt, '');
-                } else {
-                    return [];
+                if (in_array($getSubcon, ['SMT', 'VST', 'KAI'], true)) {
+                    $listSubcon[$getSubcon] = $getSubcon;
+                    $model = $model ?? trim($value->MITM_ITMCD);
                 }
             }
-        } else {
-            return [];
+
+            return [
+                'model' => $model ?? $items[0],
+                'valmodel' => $item,
+                'cekItem' => $getDataItem,
+                'listSub' => $listSubcon
+            ];
+        }
+
+        if (!empty($itemAlt)) {
+            return $this->getItemMaster($itemAlt, '');
+        }
+
+        return [];
+    }
+
+    /**
+     * Resolve a short TEN model code to a full STX item code.
+     * "46310" -> "213463100" (SMT/VST/KAI items in MITM_TBL_STX).
+     */
+    private function resolveFullItemCode($item)
+    {
+        $item = trim((string) $item);
+
+        if ($item === '') {
+            return $item;
+        }
+
+        try {
+            $alreadyFull = DB::connection('sqlsrv_mega_sme')->table('MITM_TBL')
+                ->where('MITM_ITMCD', 'like', $item . '%')
+                ->exists();
+
+            if ($alreadyFull) {
+                return $item;
+            }
+
+            $candidate = DB::connection('sqlsrv_psi_eng')->table('MITM_TBL_STX')
+                ->select('MITM_ITMCD')
+                ->where('MITM_ITMCD', 'like', '%' . $item . '%')
+                ->where('MITM_ACTIVE', 'A')
+                ->orderByRaw('LEN(MITM_ITMCD) asc')
+                ->first();
+
+            return !empty($candidate) ? trim($candidate->MITM_ITMCD) : $item;
+        } catch (\Throwable $e) {
+            logger()->warning('resolveFullItemCode failed', ['item' => $item, 'error' => $e->getMessage()]);
+
+            return $item;
         }
     }
 }

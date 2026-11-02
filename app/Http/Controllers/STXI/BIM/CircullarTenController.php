@@ -537,8 +537,12 @@ class CircullarTenController extends BaseController
     public function findItem($item)
     {
         $getDataItem = DB::connection('sqlsrv_mega_sme')->table('MITM_TBL')
-            ->where('MITM_ITMCD', 'like', $item . '%')
-            ->orwhere('MITM_ITMD1', 'like', $item . '%')
+            ->where(function ($q) use ($item) {
+                $q->where('MITM_ITMCD', 'like', $item . '%')
+                    ->orWhere('MITM_ITMCD', 'like', '%' . $item . '%')
+                    ->orWhere('MITM_ITMD1', 'like', '%' . $item . '%');
+            })
+            ->take(50)
             ->get();
 
         $hasil = [];
