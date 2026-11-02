@@ -526,8 +526,11 @@ class SyncCirTentoOldDMS implements ShouldQueue
                     // back as a single doc_id against dms_doc_mstr.
                     $decodedBody = json_decode($body, true);
                     foreach ((array) ($decodedBody['data']['attch'] ?? []) as $attch) {
-                        if (!empty($attch['amaad_dl_link'])
-                            && preg_match('/documents\/(\d+)/', $attch['amaad_dl_link'], $matchDoc)) {
+                        $rawLink = $attch['amaad_dl_link'] ?? '';
+                        $decodedLink = is_string($rawLink) ? json_decode($rawLink, true) : $rawLink;
+                        $linkUrl = is_array($decodedLink) ? ($decodedLink['url'] ?? '') : (string) $rawLink;
+
+                        if ($linkUrl !== '' && preg_match('/documents\/(\d+)/', $linkUrl, $matchDoc)) {
                             $uploadResult[] = $matchDoc[1];
                         }
                     }
