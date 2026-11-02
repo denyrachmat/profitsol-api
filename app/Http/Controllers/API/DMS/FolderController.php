@@ -234,10 +234,51 @@ class FolderController extends BaseController
             $rootFilter = in_array($root, ['', '-', 'all'], true) ? null : $root;
             $like = '%' . $term . '%';
 
+            // Optional scope: search only the selected folder and everything
+            // below it (the files widget searches its own subtree, not the
+            // whole drive).
+            $folderId = (int) $request->query('folder_id', 0);
+            $descendantIds = null;
+
+            if ($folderId > 0) {
+                $allFolders = DMSFolderMstr::where('p_u_username', $alias)
+                    ->when($rootFilter, function ($q) use ($rootFilter) {
+                        $q->where('dfm_root_mstr', $rootFilter);
+                    })
+                    ->get(['id', 'dfm_parent_id']);
+
+                $children = [];
+                foreach ($allFolders as $row) {
+                    $children[(int) ($row->dfm_parent_id ?? 0)][] = (int) $row->id;
+                }
+
+                $descendantIds = [];
+                $queue = [$folderId];
+
+                while (!empty($queue)) {
+                    $id = array_pop($queue);
+
+                    if (isset($descendantIds[$id])) {
+                        continue;
+                    }
+
+                    $descendantIds[$id] = true;
+
+                    foreach ($children[$id] ?? [] as $child) {
+                        $queue[] = $child;
+                    }
+                }
+
+                $descendantIds = array_keys($descendantIds);
+            }
+
             $folders = DMSFolderMstr::with('shared')
                 ->where('p_u_username', $alias)
                 ->when($rootFilter, function ($q) use ($rootFilter) {
                     $q->where('dfm_root_mstr', $rootFilter);
+                })
+                ->when($descendantIds !== null, function ($q) use ($descendantIds) {
+                    $q->whereIn('id', $descendantIds);
                 })
                 ->where('dfm_folder_name', 'like', $like)
                 ->orderBy('dfm_folder_name')
@@ -248,6 +289,9 @@ class FolderController extends BaseController
                 ->where('p_u_username', $alias)
                 ->when($rootFilter, function ($q) use ($rootFilter) {
                     $q->where('dfm_root_mstr', $rootFilter);
+                })
+                ->when($descendantIds !== null, function ($q) use ($descendantIds) {
+                    $q->whereIn('dfm_id', $descendantIds);
                 })
                 ->where(function ($q) use ($like) {
                     $q->where('ddm_doc_name', 'like', $like)
