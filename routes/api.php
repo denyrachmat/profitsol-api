@@ -278,6 +278,7 @@ Route::group(['prefix' => 'cms'], function () {
 
     Route::post('storeAnswers', [FormController::class, 'storeAnswers']);
     Route::post('storeBulkAnswers', [FormController::class, 'storeBulkAnswers']);
+    Route::get('submissions/{submissionKey}', [FormController::class, 'submissionStatus']);
     Route::post('cloneForm', [FormController::class, 'cloneForm']);
     Route::post('aiPageBuild', [FormController::class, 'buildPageWithAi']);
     Route::get('completionStatus/{id}', [FormController::class, 'getCompletionStatus']);

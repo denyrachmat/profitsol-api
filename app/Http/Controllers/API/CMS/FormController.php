@@ -752,6 +752,166 @@ class FormController extends BaseController
         $bulkMode = $checkSetup['bulkMode'] ?? 'once';
         $isBulk = is_array($ans) && count($ans) > 1;
 
+        // Store answers first and commit before any side effect runs. This
+        // guarantees submitted data is never lost if RPA/Approval/Notification/
+        // API fails afterwards.
+        // Store answers — batch strategy depends on renderMode:
+        // - "multiple": each row = separate instance → separate batch (nextID + rowIdx)
+        // - "disabled" / wizard: all rows = same submission → single batch (nextID)
+        $renderMode = $checkSetup['renderMode'] ?? 'disabled';
+        $isMultipleMode = $renderMode === 'multiple';
+
+        $hasil = [];
+        $batchAnswers = [];
+        $dispatchCandidates = [];
+        $submissionSummaries = [];
+        $hasQueueItems = false;
+        $persistenceFailure = false;
+        $transactionFailure = false;
+
+        try {
+            DB::connection('sqlsrv_cms')->transaction(function () use (&$hasil, &$batchAnswers, &$dispatchCandidates, &$submissionSummaries, &$hasQueueItems, &$persistenceFailure, $ans, $isMultipleMode, $nextID, $request, $checkSetup, $username) {
+                foreach ($ans as $rowIdx => $rowAnswers) {
+                    if (!is_array($rowAnswers)) continue;
+
+                    $rowBatchId = $isMultipleMode ? ($nextID + $rowIdx) : $nextID;
+
+                    foreach ($rowAnswers as $fieldId => $value) {
+                        if ($fieldId === 'undefined' || $fieldId === 'null' || $fieldId === '' || $fieldId === null) {
+                            continue;
+                        }
+                        if (!is_numeric($fieldId)) {
+                            continue;
+                        }
+                        $result = FormAnswerUserDet::updateOrCreate([
+                            'p_u_username' => $request->has('username') ? $request->username : $request->header('username'),
+                            'cfaud_batch' => $rowBatchId,
+                            'cfm_id' => $request->id,
+                            'cfmd_id' => $fieldId,
+                        ], [
+                            'p_u_username' => $request->has('username') ? $request->username : $request->header('username'),
+                            'cfaud_batch' => $rowBatchId,
+                            'cfm_id' => $request->id,
+                            'cfmd_id' => $fieldId,
+                            'cfm_val' => is_array($value) || is_object($value) ? json_encode($value) : (string) $value,
+                        ])->toArray();
+
+                        $hasil[] = $result;
+                        $batchAnswers[$rowBatchId][$fieldId] = $value;
+                    }
+                }
+
+                $dispatcher = new \App\Services\CMS\FormSubmissionDispatcher();
+                $store = new \App\Services\CMS\EloquentFormSubmissionPlanStore();
+                $persister = new \App\Services\CMS\FormSubmissionPlanPersister($store);
+
+                foreach ($batchAnswers as $batchId => $batchAnswer) {
+                    $plan = $dispatcher->plan($checkSetup, [
+                        'cfm_id' => (int) $request->id,
+                        'cfaud_batch' => (int) $batchId,
+                        'username' => $username,
+                        'user_id' => $username,
+                        'answers' => $batchAnswer,
+                    ]);
+
+                    if (($plan['engine'] ?? null) !== 'cms') {
+                        continue;
+                    }
+
+                    try {
+                        $persisted = $persister->persist($plan);
+                    } catch (\Illuminate\Database\QueryException $e) {
+                        if ((string) $e->getCode() !== '23000') {
+                            $persistenceFailure = true;
+                            break;
+                        }
+
+                        try {
+                            $persisted = $persister->persist($plan);
+                        } catch (\Throwable $retry) {
+                            $persistenceFailure = true;
+                            break;
+                        }
+                    } catch (\Throwable $e) {
+                        $persistenceFailure = true;
+                        break;
+                    }
+
+                    $parent = $persisted['parent'] ?? null;
+                    if (!is_array($parent) || empty($parent['id'])) {
+                        $persistenceFailure = true;
+                        break;
+                    }
+
+                    $submissionSummaries[] = [
+                        'submission_key' => $parent['submission_key'] ?? null,
+                        'batch_id' => (int) ($parent['cfaud_batch'] ?? $batchId),
+                        'status' => (string) ($parent['status'] ?? 'pending'),
+                        'total_items' => (int) ($parent['total_items'] ?? 0),
+                        'completed_items' => (int) ($parent['completed_items'] ?? 0),
+                        'failed_items' => (int) ($parent['failed_items'] ?? 0),
+                    ];
+
+                    $queueKeys = [];
+                    foreach (($plan['items'] ?? []) as $planItem) {
+                        if (($planItem['effective_execution'] ?? null) === 'queue' && !empty($planItem['idempotency_key'])) {
+                            $queueKeys[] = (string) $planItem['idempotency_key'];
+                        }
+                    }
+
+                    if ($queueKeys !== []) {
+                        $hasQueueItems = true;
+                        $dispatchCandidates[] = [
+                            'parent_id' => (int) $parent['id'],
+                            'idempotency_keys' => $queueKeys,
+                        ];
+                    }
+                }
+            });
+        } catch (\Throwable $e) {
+            $transactionFailure = true;
+        }
+
+        if ($transactionFailure) {
+            return $this->handleError('Form submission could not be completed; processing was not queued.', ['tracking' => 'failed'], 500);
+        }
+
+        if ($persistenceFailure) {
+            return $this->handleError('Form answers may have been saved, but submission tracking failed; processing was not queued.', ['tracking' => 'failed'], 500);
+        }
+
+        if (count($hasil) === 0 && count($ans) > 0) {
+            return $this->handleError('No valid answers to store (invalid field IDs).', $ans);
+        }
+
+        foreach ($submissionSummaries as $summary) {
+            app(\App\Services\CMS\FormSubmissionProgressPublisher::class)->publish($summary);
+        }
+
+        $dispatchFailure = false;
+
+        foreach ($dispatchCandidates as $candidate) {
+            $items = \App\Models\CMS\FormSubmissionItem::query()
+                ->where('submission_id', $candidate['parent_id'])
+                ->whereIn('idempotency_key', $candidate['idempotency_keys'])
+                ->whereNull('dispatched_at')
+                ->get();
+
+            foreach ($items as $item) {
+                try {
+                    \App\Jobs\CMS\ProcessFormSubmissionItem::dispatch($item->id)->onQueue('cms_submissions');
+                    $item->update(['dispatched_at' => now()]);
+                } catch (\Throwable $e) {
+                    $dispatchFailure = true;
+                    break 2;
+                }
+            }
+        }
+
+        if ($dispatchFailure) {
+            return $this->handleError('Form answers and tracking were saved, but queue dispatch failed; processing was not queued.', ['dispatch' => 'failed'], 500);
+        }
+
         // RPA - bulk aware
         if (($checkSetup['isRPA'] ?? 0) == 1) {
             if ($isBulk && $bulkMode === 'skip') {
@@ -895,47 +1055,68 @@ class FormController extends BaseController
             }
         }
 
-        // Store answers — batch strategy depends on renderMode:
-        // - "multiple": each row = separate instance → separate batch (nextID + rowIdx)
-        // - "disabled" / wizard: all rows = same submission → single batch (nextID)
-        $renderMode = $checkSetup['renderMode'] ?? 'disabled';
-        $isMultipleMode = $renderMode === 'multiple';
-
-        $hasil = [];
-        foreach ($ans as $rowIdx => $rowAnswers) {
-            if (!is_array($rowAnswers)) continue;
-
-            $rowBatchId = $isMultipleMode ? ($nextID + $rowIdx) : $nextID;
-
-            foreach ($rowAnswers as $fieldId => $value) {
-                if ($fieldId === 'undefined' || $fieldId === 'null' || $fieldId === '' || $fieldId === null) {
-                    continue;
-                }
-                if (!is_numeric($fieldId)) {
-                    continue;
-                }
-                $result = FormAnswerUserDet::updateOrCreate([
-                    'p_u_username' => $request->has('username') ? $request->username : $request->header('username'),
-                    'cfaud_batch' => $rowBatchId,
-                    'cfm_id' => $request->id,
-                    'cfmd_id' => $fieldId,
-                ], [
-                    'p_u_username' => $request->has('username') ? $request->username : $request->header('username'),
-                    'cfaud_batch' => $rowBatchId,
-                    'cfm_id' => $request->id,
-                    'cfmd_id' => $fieldId,
-                    'cfm_val' => is_array($value) || is_object($value) ? json_encode($value) : (string) $value,
-                ])->toArray();
-
-                $hasil[] = $result;
-            }
+        if ($hasQueueItems) {
+            return response()->make([
+                'status' => true,
+                'data' => $hasil,
+                'message' => 'Form submitted for processing.',
+                'submissions' => $submissionSummaries,
+            ], 202);
         }
 
-        if (count($hasil) === 0 && count($ans) > 0) {
-            return $this->handleError('No valid answers to store (invalid field IDs).', $ans);
+        if ($submissionSummaries !== []) {
+            return response()->make([
+                'status' => true,
+                'data' => $hasil,
+                'message' => 'Form submited !',
+                'submissions' => $submissionSummaries,
+            ], 200);
         }
 
         return $this->handleResponse(($checkSetup['isAPI'] ?? 0) == 1 && !empty($checkSetup['apiOpt']) ? $apiCallsList : $hasil, 'Form submited !');
+    }
+
+    /**
+     * V1 status lookup uses the existing CMS header/body username trust boundary.
+     * No CMS-wide admin bypass for submissions is established in the current CMS
+     * code, so only the owning username is accepted. Header-supplied username is
+     * not strong authentication.
+     */
+    public function submissionStatus(Request $request, string $submissionKey)
+    {
+        if (!\Illuminate\Support\Str::isUlid($submissionKey)) {
+            return $this->handleError('Invalid submission key.', [], 422);
+        }
+
+        $submission = \App\Models\CMS\FormSubmission::query()
+            ->where('submission_key', $submissionKey)
+            ->first();
+
+        if ($submission === null) {
+            return $this->handleError('Submission not found.', [], 404);
+        }
+
+        $username = (string) ($request->header('username') ?? '');
+        if ($username === '') {
+            $username = (string) ($request->input('username') ?? '');
+        }
+
+        if ($username === '' || (string) $submission->username !== $username) {
+            return $this->handleError('Forbidden.', [], 403);
+        }
+
+        return $this->handleResponse([
+            'submission_key' => (string) $submission->submission_key,
+            'batch_id' => (int) $submission->cfaud_batch,
+            'cfm_id' => (int) $submission->cfm_id,
+            'status' => (string) $submission->status,
+            'total_items' => (int) $submission->total_items,
+            'completed_items' => (int) $submission->completed_items,
+            'failed_items' => (int) $submission->failed_items,
+            'created_at' => optional($submission->created_at)->toIso8601String(),
+            'started_at' => optional($submission->started_at)->toIso8601String(),
+            'completed_at' => optional($submission->completed_at)->toIso8601String(),
+        ], 'Submission status found.');
     }
 
     public function storeBulkAnswers(Request $request)
