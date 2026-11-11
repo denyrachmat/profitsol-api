@@ -6,12 +6,20 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 
 class notifSentQueue implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+
+    // Bounded retries: idempotency markers make retries safe (they skip
+    // channels that were already delivered).
+    public $tries = 3;
+    public $backoff = [10, 30, 60];
+    public $timeout = 60;
 
     protected $from;
     protected $to;
@@ -26,10 +34,12 @@ class notifSentQueue implements ShouldQueue
     protected $loc;
     protected $graph;
     protected $preview;
+    protected $idempotencyBase;
+
     /**
      * Create a new job instance.
      */
-    public function __construct($from, $to, $title, $message, $startDate, $endDate, $type, $loc, $link = '', $icon = '', $hashIdLocation = '', $graph = null, $preview = '')
+    public function __construct($from, $to, $title, $message, $startDate, $endDate, $type, $loc, $link = '', $icon = '', $hashIdLocation = '', $graph = null, $preview = '', $idempotencyBase = '')
     {
         $this->from = $from;
         $this->to = $to;
@@ -44,6 +54,23 @@ class notifSentQueue implements ShouldQueue
         $this->hashIdLocation = $hashIdLocation;
         $this->graph = $graph;
         $this->preview = $preview;
+        // Persisted in the job payload, so retries reuse the same identity.
+        $this->idempotencyBase = $idempotencyBase !== ''
+            ? $idempotencyBase
+            : (string) Str::uuid();
+    }
+
+    /**
+     * Prevent the same recipient being processed concurrently (e.g. when a
+     * slow attempt is re-popped after retry_after).
+     */
+    public function middleware(): array
+    {
+        return [
+            (new WithoutOverlapping(
+                'notif:' . $this->idempotencyBase . ':' . strtolower((string) $this->to)
+            ))->releaseAfter(10)->expireAfter(180),
+        ];
     }
 
     /**
@@ -66,6 +93,7 @@ class notifSentQueue implements ShouldQueue
             'pnm_type' => $this->type,
             'graph' => $this->graph,
             'pnm_preview' => $this->preview,
+            '_idempotency_base' => $this->idempotencyBase,
         ]));
     }
 }

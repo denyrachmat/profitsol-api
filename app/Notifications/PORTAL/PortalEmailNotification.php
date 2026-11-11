@@ -38,14 +38,16 @@ class PortalEmailNotification extends Notification
 
         // Cek apakah penerima adalah Object User asli (bukan string email anonim)
         // Kita log dulu identitas penerimanya
-        Log::info("PortalEmailNotification: Memeriksa channel untuk ID: " . ($notifiable->id ?? 'Anonim') . " Class: " . get_class($notifiable));
+        Log::debug("PortalEmailNotification: Memeriksa channel untuk ID: " . ($notifiable->id ?? 'Anonim') . " Class: " . get_class($notifiable));
 
         // Cek apakah dia punya trait WebPush
-        if (in_array('webpush', $this->sentMode) && method_exists($notifiable, 'routeNotificationForWebPush')) {
-            Log::info("PortalEmailNotification: User valid untuk WebPush. Menambahkan channel.");
-            $channels[] = WebPushChannel::class;
-        } else {
-            Log::warning("PortalEmailNotification: User TIDAK support WebPush (Mungkin AnonymousNotifiable atau Trait lupa di-import).");
+        if (in_array('webpush', $this->sentMode)) {
+            if (method_exists($notifiable, 'routeNotificationForWebPush')) {
+                Log::debug("PortalEmailNotification: User valid untuk WebPush. Menambahkan channel.");
+                $channels[] = WebPushChannel::class;
+            } else {
+                Log::warning("PortalEmailNotification: User TIDAK support WebPush (Mungkin AnonymousNotifiable atau Trait lupa di-import).");
+            }
         }
 
         return $channels;
@@ -68,8 +70,8 @@ class PortalEmailNotification extends Notification
     {
         // --- LOGGING POINT ---
         // Kalau log ini muncul, berarti Laravel SUDAH BERHASIL masuk ke tahap pembuatan pesan WebPush.
-        Log::info("PortalEmailNotification: Sedang menyusun pesan WebPush untuk User ID: " . $notifiable->id);
-        Log::info("PortalEmailNotification: Judul -> " . $this->subject);
+        Log::debug("PortalEmailNotification: Sedang menyusun pesan WebPush untuk User ID: " . $notifiable->id);
+        Log::debug("PortalEmailNotification: Judul -> " . $this->subject);
 
         return (new WebPushMessage)
             ->title($this->subject)

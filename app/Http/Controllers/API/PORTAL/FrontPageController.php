@@ -705,19 +705,35 @@ class FrontPageController extends BaseController
             'tags' => 'required|array',
         ]);
 
+        // Replace the whole category set for this post. The old updateOrCreate
+        // key did not include the tag value, so every category overwrote the
+        // previous one and only the last tag survived.
+        PortalGencode::where('pgm_code', 'FP_TAGS_LIST')
+            ->where('pgm_value', $request->id)
+            ->forceDelete();
+
         $getTags = [];
+        $cleanTags = [];
         foreach ($data['tags'] as $tag) {
-            $getTags[] = PortalGencode::updateOrCreate(
-                [
-                    'pgm_code' => 'FP_TAGS_LIST',
-                    'pgm_value' => $request->id,
-                ],
-                [
-                    'pgm_value' => $request->id,
-                    'pgm_value2' => $tag,
-                    'pgm_desc' => 'Tags assignment',
-                ]
-            )->toArray();
+            if (!is_scalar($tag)) {
+                continue;
+            }
+
+            $tag = trim((string) $tag);
+            if ($tag === '') {
+                continue;
+            }
+
+            $cleanTags[$tag] = $tag;
+        }
+
+        foreach (array_values($cleanTags) as $tag) {
+            $getTags[] = PortalGencode::create([
+                'pgm_code' => 'FP_TAGS_LIST',
+                'pgm_value' => $request->id,
+                'pgm_value2' => $tag,
+                'pgm_desc' => 'Tags assignment',
+            ])->toArray();
         }
 
         return $this->handleResponse($getTags, 'Tags saved successfully');
@@ -730,19 +746,33 @@ class FrontPageController extends BaseController
             'hashtags' => 'required|array',
         ]);
 
+        // Same fix as saveTags: persist the full hashtag set, not just the last.
+        PortalGencode::where('pgm_code', 'FP_HASHTAGS_LIST')
+            ->where('pgm_value', $request->id)
+            ->forceDelete();
+
         $getTags = [];
+        $cleanTags = [];
         foreach ($data['hashtags'] as $tag) {
-            $getTags[] = PortalGencode::updateOrCreate(
-                [
-                    'pgm_code' => 'FP_HASHTAGS_LIST',
-                    'pgm_value' => $request->id,
-                ],
-                [
-                    'pgm_value' => $request->id,
-                    'pgm_value2' => $tag,
-                    'pgm_desc' => 'Hashtags assignment',
-                ]
-            )->toArray();
+            if (!is_scalar($tag)) {
+                continue;
+            }
+
+            $tag = trim((string) $tag);
+            if ($tag === '') {
+                continue;
+            }
+
+            $cleanTags[$tag] = $tag;
+        }
+
+        foreach (array_values($cleanTags) as $tag) {
+            $getTags[] = PortalGencode::create([
+                'pgm_code' => 'FP_HASHTAGS_LIST',
+                'pgm_value' => $request->id,
+                'pgm_value2' => $tag,
+                'pgm_desc' => 'Hashtags assignment',
+            ])->toArray();
         }
 
         return $this->handleResponse($getTags, 'Hashtags saved successfully');
@@ -802,6 +832,20 @@ class FrontPageController extends BaseController
 
     public function publishPost(Request $request, $id, $state = 0)
     {
+        $existingPublish = PortalGencode::where('pgm_code', 'FP_PUBLISH_POSTS')
+            ->where('pgm_value', $id)
+            ->first();
+
+        // Reuse the existing publish timestamp so repeated calls for an already
+        // published post do not create a new notification event. Unpublishing
+        // clears it, so a later republish is a genuinely new event.
+        $publishAt = null;
+        if ($state == 1) {
+            $publishAt = ($existingPublish && !empty($existingPublish->pgm_value2))
+                ? $existingPublish->pgm_value2
+                : date('Y-m-d H:i:s');
+        }
+
         $data = PortalGencode::updateOrCreate(
             [
                 'pgm_code' => 'FP_PUBLISH_POSTS',
@@ -809,30 +853,16 @@ class FrontPageController extends BaseController
             ],
             [
                 'pgm_value' => $id,
-                'pgm_value2' => $state == 1 ? date('Y-m-d H:i:s') : null,
+                'pgm_value2' => $publishAt,
                 'pgm_desc' => $state == 1 ? "Post $id published" : 'Post unpublished',
             ]
         );
 
         if ($state == 1) {
-            $getPublishedData = $this->getDataGencode(
-                'FP_PUBLISH_POSTS',
-                [
-                    'pgm_value' => $id,
-                ],
-                [],
-                [],
-                true
-            );
-
-            // return $getPublishedData;
-
             $listNotifData = [];
 
             $formController = app(FormController::class);
             $dataForm = $formController->viewByID((int) $id)->getOriginalContent()['data']['value'] ?? [];
-
-            // return $dataForm['hashtags'] ?? [];
 
             // Categories to match subscribers on: posts use `tags`; a page-as-post
             // keeps its categories under `feedCategories`.
@@ -841,17 +871,13 @@ class FrontPageController extends BaseController
                 is_array($dataForm['feedCategories'] ?? null) ? $dataForm['feedCategories'] : []
             )));
 
-            // get list notification by category
+            // Get list notification by category
             foreach ($notifCategories as $category) {
-                $dataSubscriberByCategory = $this->getSubscribedData(
-                    'categories',
-                    $category
+                $listNotifData = array_merge(
+                    $listNotifData,
+                    $this->getSubscribedData('categories', $category)
                 );
-
-                $listNotifData = array_merge($listNotifData, $dataSubscriberByCategory);
             }
-
-            // return $listNotifData;
 
             // Get list notification by creator
             $dataSubscriberByCreator = $this->getSubscribedData(
@@ -863,18 +889,15 @@ class FrontPageController extends BaseController
                 $listNotifData = array_merge($listNotifData, $dataSubscriberByCreator);
             }
 
-            // Get list notification by all hashtags
-            $dataSubscriberByHashtags = $this->getSubscribedData(
-                'tags',
-                '',
-                $dataForm['hashtags'] ?? []
-            );
-
-            if (count($dataSubscriberByHashtags) > 0) {
-                $listNotifData = array_merge($listNotifData, $dataSubscriberByHashtags);
+            // Get list notification by hashtags. Hashtag subscriptions use the
+            // same layout as categories: pgm_value2 = hashtag, pgm_value3 = subscriber.
+            $hashtags = is_array($dataForm['hashtags'] ?? null) ? $dataForm['hashtags'] : [];
+            if (!empty($hashtags)) {
+                $dataSubscriberByHashtags = $this->getSubscribedData('tags', $hashtags);
+                if (count($dataSubscriberByHashtags) > 0) {
+                    $listNotifData = array_merge($listNotifData, $dataSubscriberByHashtags);
+                }
             }
-
-            $getUsersDetail = $getListActiveUsers = app(UsersController::class)->userActiveOnly($dataForm['p_u_username'])->getOriginalContent()['data'][0] ?? null;
 
             // Email preview: first image + first ~200 chars of body, rendered
             // above the "View Post" button (mirrors the posts-widget card).
@@ -887,14 +910,32 @@ class FrontPageController extends BaseController
                 $previewHtml .= '<p style="color:#666;line-height:1.6;">' . e($previewText) . '</p>';
             }
 
-            // return $listNotifData;
-            foreach ($listNotifData as $keyNotif => $valueNotif) {
-                $subscriber = $valueNotif['subscriber'] ?? '';
+            $url = rtrim((string) (config('app.fe_url') ?: config('app.url')), '/');
+
+            // Mark notification-driven visits so the FP activity log can
+            // tell email clicks apart from direct page access.
+            $postLink = $url . '/pages/' . ($notifCategories[0] ?? 'uncategorized') . '/' . ($dataForm['url'] ?? '');
+            $postLink .= (Str::contains($postLink, '?') ? '&' : '?') . 'src=email';
+
+            // Collapse every matched subscriber into one recipient list so a
+            // user subscribed to multiple categories/author/hashtag is only
+            // queued once.
+            $recipients = [];
+            foreach ($listNotifData as $valueNotif) {
+                $status = (string) ($valueNotif['status'] ?? '');
+                if ($status === '0') {
+                    continue; // subscription disabled
+                }
+
+                $subscriber = trim((string) ($valueNotif['subscriber'] ?? ''));
+                if ($subscriber === '') {
+                    continue;
+                }
 
                 if ($subscriber === '_ALL') {
-                    $getListActiveUsers = app(UsersController::class)->userActiveOnly()->getOriginalContent()['data'] ?? [];
+                    $subscribers = app(UsersController::class)->userActiveOnly()->getOriginalContent()['data'] ?? [];
                 } else {
-                    $getListActiveUsers = User::query()
+                    $subscribers = User::query()
                         ->with(['det' => function ($query) {
                             $query->where('pud_is_active', 1);
                         }])
@@ -918,55 +959,65 @@ class FrontPageController extends BaseController
                         ->values()
                         ->toArray();
 
-                    if (empty($getListActiveUsers) && Str::contains($subscriber, '@')) {
-                        $getListActiveUsers = [[
+                    if (empty($subscribers) && Str::contains($subscriber, '@')) {
+                        $subscribers = [[
                             'username' => $subscriber,
                             'email' => $subscriber,
                         ]];
                     }
                 }
 
-                $url = rtrim((string) (config('app.fe_url') ?: config('app.url')), '/');
-
-                // Mark notification-driven visits so the FP activity log can
-                // tell email clicks apart from direct page access.
-                $postLink = $url . '/pages/' . ($notifCategories[0] ?? 'uncategorized') . '/' . ($dataForm['url'] ?? '');
-                $postLink .= (Str::contains($postLink, '?') ? '&' : '?') . 'src=email';
-
-                foreach ($getListActiveUsers as $keyUser => $valueUser) {
-                    // Signed identity so the visit log can attribute an email
-                    // click to its recipient instead of "Guest".
-                    $recipientLink = $postLink;
-                    $identity = trim((string) ($valueUser['username'] ?? ''));
+                foreach ($subscribers as $subscriberUser) {
+                    $identity = trim((string) ($subscriberUser['username'] ?? ''));
                     if ($identity === '') {
-                        $identity = trim((string) ($valueUser['email'] ?? ''));
+                        $identity = trim((string) ($subscriberUser['email'] ?? ''));
                     }
-                    if ($identity !== '') {
-                        $recipientLink .= '&for=' . rawurlencode($identity)
-                            . '&sig=' . rawurlencode(hash_hmac('sha256', strtolower($identity), (string) config('app.key')));
+                    if ($identity === '') {
+                        continue;
                     }
 
-                    notifSentQueue::dispatch(
-                        $dataForm['p_u_username'],
-                        $valueUser['username'],
-                        'New Post Published : ' . ($dataForm['title'] ?? 'Untitled'),
-                        //'A new post has been published in by ' . ($getUsersDetail ? $getUsersDetail['pud_first_name'] . ' ' . $getUsersDetail['pud_last_name'] : 'Unknown') . '. Check it out!<br><br>Title: ' . ($dataForm['title'] ?? 'Untitled') . '<br>Category: ' . implode(', ', $dataForm['tags'] ?? []) . '<br><br>' . $this->extractHtmlPreview($dataForm['forms'] ?? []),
-                        'A new post has been published on our Intranet.',
-                        date('Y-m-d H:i:s'),
-                        null,
-                        'post',
-                        'email',
-                        $recipientLink,
-                        '',
-                        '',
-                        $request->graph ?? null,
-                        $previewHtml
-                    )->onQueue('notifications');
+                    $recipientKey = strtolower($identity);
+                    if (!isset($recipients[$recipientKey])) {
+                        $recipients[$recipientKey] = $subscriberUser;
+                    }
                 }
             }
-        }
 
-        // return $listNotifData;
+            // Stable identity for this publish event; retries use the same key
+            // so a recipient/channel is never sent twice.
+            $publishEventId = $id . ':' . $publishAt;
+
+            foreach ($recipients as $valueUser) {
+                // Signed identity so the visit log can attribute an email
+                // click to its recipient instead of "Guest".
+                $recipientLink = $postLink;
+                $identity = trim((string) ($valueUser['username'] ?? ''));
+                if ($identity === '') {
+                    $identity = trim((string) ($valueUser['email'] ?? ''));
+                }
+                if ($identity !== '') {
+                    $recipientLink .= '&for=' . rawurlencode($identity)
+                        . '&sig=' . rawurlencode(hash_hmac('sha256', strtolower($identity), (string) config('app.key')));
+                }
+
+                notifSentQueue::dispatch(
+                    $dataForm['p_u_username'],
+                    $valueUser['username'],
+                    'New Post Published : ' . ($dataForm['title'] ?? 'Untitled'),
+                    'A new post has been published on our Intranet.',
+                    date('Y-m-d H:i:s'),
+                    null,
+                    'post',
+                    'email',
+                    $recipientLink,
+                    '',
+                    '',
+                    $request->graph ?? null,
+                    $previewHtml,
+                    $publishEventId
+                )->onQueue('notifications');
+            }
+        }
 
         return $this->handleResponse($data, 'Post published successfully');
     }
@@ -1110,6 +1161,7 @@ class FrontPageController extends BaseController
                 'type' => 'pgm_value|string',
                 'value' => 'pgm_value2|string',
                 'subscriber' => 'pgm_value3|string',
+                'status' => 'pgm_desc2|string',
             ]
         );
     }

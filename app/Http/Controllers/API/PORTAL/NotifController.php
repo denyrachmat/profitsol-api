@@ -6,9 +6,11 @@ use App\Models\User;
 use App\Notifications\PORTAL\PortalEmailNotification;
 use Illuminate\Http\Request;
 use App\Models\PORTAL\PortalNotif;
+use App\Models\PORTAL\NotificationDelivery;
 use App\Http\Controllers\API\PORTAL\BaseController as BaseController;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Notification;
 use App\Models\CMS\FormAnswerUserDet;
 use App\Models\CMS\FormShareDet;
@@ -94,19 +96,32 @@ class NotifController extends BaseController
             // 'pnm_notif_loc' => 'nullable|string'
         ]);
 
-        $insert = PortalNotif::create([
-            'p_u_username' => $request->pnm_from_users,
-            'pnm_to_users' => $request->pnm_to_users,
-            'pnm_title' => $request->pnm_title,
-            'pnm_content' => $request->pnm_message,
-            'pnm_action_url' => $request->pnm_link,
-            'pnm_icon' => $request->pnm_icon,
-            'pnm_hash_id_location' => $request->pnm_hash_id_location ?? null,
-            'pnm_start_date' => $request->pnm_start_date,
-            'pnm_end_date' => $request->pnm_end_date,
-            'pnm_type' => $request->pnm_type,
-            'pnm_notif_loc' => $request->pnm_notif_loc ?? 'portal'
-        ]);
+        $recipient = (string) $request->pnm_to_users;
+        $idempotencyBase = trim((string) ($request->input('_idempotency_base') ?? ''));
+        $portalKey = $this->deliveryKey($idempotencyBase, $recipient, 'portal');
+
+        // Create the in-app row at most once per (publish event, recipient).
+        // The unique idempotency key is what makes concurrent duplicates safe.
+        $insert = null;
+        if ($portalKey === null || NotificationDelivery::claim($portalKey, $recipient, 'portal')) {
+            $insert = PortalNotif::create([
+                'p_u_username' => $request->pnm_from_users,
+                'pnm_to_users' => $request->pnm_to_users,
+                'pnm_title' => $request->pnm_title,
+                'pnm_content' => $request->pnm_message,
+                'pnm_action_url' => $request->pnm_link,
+                'pnm_icon' => $request->pnm_icon,
+                'pnm_hash_id_location' => $request->pnm_hash_id_location ?? null,
+                'pnm_start_date' => $request->pnm_start_date,
+                'pnm_end_date' => $request->pnm_end_date,
+                'pnm_type' => $request->pnm_type,
+                'pnm_notif_loc' => $request->pnm_notif_loc ?? 'portal'
+            ]);
+
+            if ($portalKey !== null) {
+                NotificationDelivery::markSent($portalKey);
+            }
+        }
 
         if ($request->pnm_notif_loc == 'teams') {
             $this->sendTeamsNotification(new Request($request->graph));
@@ -118,11 +133,12 @@ class NotifController extends BaseController
                 $request->pnm_title,
                 $request->pnm_message,
                 $request->pnm_link,
-                $request->pnm_preview ?? ''
+                $request->pnm_preview ?? '',
+                $idempotencyBase
             );
         }
 
-        return $this->handleResponse($insert, 'Notification Created !');
+        return $this->handleResponse($insert ?? [], 'Notification Created !');
     }
 
     public function sendTeamsNotification(Request $request)
@@ -194,41 +210,100 @@ class NotifController extends BaseController
         }
     }
 
-    public function sendEmailNotification($to, $subject, $content, $linkPost, $preview = '')
+    public function sendEmailNotification($to, $subject, $content, $linkPost, $preview = '', $idempotencyBase = '')
     {
-        // 1. CARI USER DULU (Berdasarkan username/email sesuai variabel $to kamu)
-        // Saya lihat di bawah kamu pakai 'username', jadi saya ikuti logic itu.
         $user = User::where('username', $to)->with('det')->first();
+        $recipient = $user ? (string) $user->username : (string) $to;
+        $idempotencyBase = trim((string) $idempotencyBase);
 
-        // 2. LOGIC PENGIRIMAN
-        if ($user) {
-            $count = $user->pushSubscriptions()->count();
-            logger('User found with ' . $count . ' push subscriptions.');
-            // --- SKENARIO A: User Ditemukan di Database ---
-            // Kita notifikasi OBJECT User-nya langsung.
-            // Kelebihannya: Laravel otomatis tau Email-nya DAN WebPush Subscription-nya.
-            $user->notify(new PortalEmailNotification(
-                $subject,
-                $content,
-                'STX-I Intranet Notification',
-                $linkPost,
-                $user,
-                ['email', 'webpush'],
-                $preview
-            ));
-        } else {
-            // --- SKENARIO B: User Tidak Ditemukan (Mungkin Email Eksternal) ---
-            // Kita pakai cara lama (Route Mail), WebPush otomatis di-skip (karena logic via() tadi).
-            Notification::route('mail', $to)->notify(new PortalEmailNotification(
-                $subject,
-                $content,
-                'STX-I Intranet Notification',
-                $linkPost,
-                null, // User null karena tidak ketemu
-                ['email', 'webpush'],
-                $preview
-            ));
+        $firstError = null;
+
+        // --- Mail channel (independent of WebPush) ---
+        $mailKey = $this->deliveryKey($idempotencyBase, $recipient, 'mail');
+        if ($mailKey === null || NotificationDelivery::claim($mailKey, $recipient, 'mail')) {
+            try {
+                if ($user && !empty($user->email)) {
+                    $user->notify(new PortalEmailNotification(
+                        $subject,
+                        $content,
+                        'STX-I Intranet Notification',
+                        $linkPost,
+                        $user,
+                        ['email'],
+                        $preview
+                    ));
+                } else {
+                    Notification::route('mail', $to)->notify(new PortalEmailNotification(
+                        $subject,
+                        $content,
+                        'STX-I Intranet Notification',
+                        $linkPost,
+                        null,
+                        ['email'],
+                        $preview
+                    ));
+                }
+
+                if ($mailKey !== null) {
+                    NotificationDelivery::markSent($mailKey);
+                }
+            } catch (\Throwable $e) {
+                $firstError = $firstError ?: $e;
+                Log::error('sendEmailNotification (mail) failed', [
+                    'to' => $to,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
+
+        // --- WebPush channel ---
+        if ($user && method_exists($user, 'routeNotificationForWebPush') && $user->pushSubscriptions()->exists()) {
+            $pushKey = $this->deliveryKey($idempotencyBase, $recipient, 'webpush');
+            if ($pushKey === null || NotificationDelivery::claim($pushKey, $recipient, 'webpush')) {
+                try {
+                    $user->notify(new PortalEmailNotification(
+                        $subject,
+                        $content,
+                        'STX-I Intranet Notification',
+                        $linkPost,
+                        $user,
+                        ['webpush'],
+                        $preview
+                    ));
+
+                    if ($pushKey !== null) {
+                        NotificationDelivery::markSent($pushKey);
+                    }
+                } catch (\Throwable $e) {
+                    $firstError = $firstError ?: $e;
+                    Log::error('sendEmailNotification (webpush) failed', [
+                        'to' => $to,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+            }
+        }
+
+        // Let the queue retry the channels that failed; markers keep the ones
+        // that already succeeded from being sent again.
+        if ($firstError) {
+            throw $firstError;
+        }
+    }
+
+    /**
+     * Deterministic key per (publish event, recipient, channel). Returns null
+     * when no event identity is supplied (e.g. a one-off manual send), which
+     * preserves the previous "always send" behaviour.
+     */
+    private function deliveryKey(string $base, string $recipient, string $channel): ?string
+    {
+        $base = trim($base);
+        if ($base === '') {
+            return null;
+        }
+
+        return hash('sha256', $base . '|' . strtolower(trim($recipient)) . '|' . $channel);
     }
 
 
