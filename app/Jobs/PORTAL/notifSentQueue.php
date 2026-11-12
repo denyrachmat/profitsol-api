@@ -5,10 +5,15 @@ namespace App\Jobs\PORTAl;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
+use App\Mail\PORTAL\NotificationFailureAlert;
+use App\Models\PORTAL\NotificationFailure;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 
 class notifSentQueue implements ShouldQueue
@@ -95,5 +100,62 @@ class notifSentQueue implements ShouldQueue
             'pnm_preview' => $this->preview,
             '_idempotency_base' => $this->idempotencyBase,
         ]));
+    }
+
+    /**
+     * Called by the queue once retries are exhausted. Records the failure and
+     * emails the portal admin role with a signed resubmit link.
+     */
+    public function failed(?\Throwable $e = null): void
+    {
+        try {
+            $payload = [
+                'from' => $this->from,
+                'to' => $this->to,
+                'title' => $this->title,
+                'message' => $this->message,
+                'startDate' => $this->startDate,
+                'endDate' => $this->endDate,
+                'type' => $this->type,
+                'loc' => $this->loc,
+                'link' => $this->link,
+                'icon' => $this->icon,
+                'hashIdLocation' => $this->hashIdLocation,
+                'graph' => $this->graph,
+                'preview' => $this->preview,
+                'idempotencyBase' => $this->idempotencyBase,
+            ];
+
+            $failure = NotificationFailure::updateOrCreate(
+                [
+                    'idempotency_base' => $this->idempotencyBase,
+                    'recipient' => (string) $this->to,
+                ],
+                [
+                    'payload' => $payload,
+                    'error' => $e ? get_class($e) . ': ' . $e->getMessage() : 'Unknown error',
+                    'failed_at' => now(),
+                    'resubmitted_at' => null,
+                ]
+            );
+
+            $emails = NotificationFailure::adminEmails();
+            if (empty($emails)) {
+                return;
+            }
+
+            $resubmitUrl = URL::temporarySignedRoute(
+                'portal.notif.resubmit',
+                now()->addDays(7),
+                ['id' => $failure->id]
+            );
+
+            Mail::to($emails)->send(new NotificationFailureAlert($failure, $resubmitUrl));
+        } catch (\Throwable $alertError) {
+            Log::error('notifSentQueue failed() could not record/alert', [
+                'recipient' => $this->to,
+                'error' => $alertError->getMessage(),
+            ]);
+        }
     }
 }
