@@ -106,22 +106,31 @@ class NotifController extends BaseController
         // The unique idempotency key is what makes concurrent duplicates safe.
         $insert = null;
         if ($portalKey === null || NotificationDelivery::claim($portalKey, $recipient, 'portal', $idempotencyBase)) {
-            $insert = PortalNotif::create([
-                'p_u_username' => $request->pnm_from_users,
-                'pnm_to_users' => $request->pnm_to_users,
-                'pnm_title' => $request->pnm_title,
-                'pnm_content' => $request->pnm_message,
-                'pnm_action_url' => $request->pnm_link,
-                'pnm_icon' => $request->pnm_icon,
-                'pnm_hash_id_location' => $request->pnm_hash_id_location ?? null,
-                'pnm_start_date' => $request->pnm_start_date,
-                'pnm_end_date' => $request->pnm_end_date,
-                'pnm_type' => $request->pnm_type,
-                'pnm_notif_loc' => $request->pnm_notif_loc ?? 'portal'
-            ]);
+            try {
+                $insert = PortalNotif::create([
+                    'p_u_username' => $request->pnm_from_users,
+                    'pnm_to_users' => $request->pnm_to_users,
+                    'pnm_title' => $request->pnm_title,
+                    'pnm_content' => $request->pnm_message,
+                    'pnm_action_url' => $request->pnm_link,
+                    'pnm_icon' => $request->pnm_icon,
+                    'pnm_hash_id_location' => $request->pnm_hash_id_location ?? null,
+                    'pnm_start_date' => $request->pnm_start_date,
+                    'pnm_end_date' => $request->pnm_end_date,
+                    'pnm_type' => $request->pnm_type,
+                    'pnm_notif_loc' => $request->pnm_notif_loc ?? 'portal'
+                ]);
 
-            if ($portalKey !== null) {
-                NotificationDelivery::markSent($portalKey);
+                if ($portalKey !== null) {
+                    NotificationDelivery::markSent($portalKey);
+                }
+            } catch (\Throwable $e) {
+                // Release the claim so a retry can recreate the in-app row.
+                if ($portalKey !== null) {
+                    NotificationDelivery::forget($portalKey);
+                }
+
+                throw $e;
             }
         }
 

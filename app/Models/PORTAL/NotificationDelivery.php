@@ -52,7 +52,25 @@ class NotificationDelivery extends Model
 
             // SQL Server: 2627 = unique constraint violation, 2601 = duplicate key.
             if ($sqlState === '23000' || in_array($driverCode, [2601, 2627], true)) {
-                return false;
+                // A previous attempt may have failed before delivery. Let this
+                // attempt take it over so retries can resend. "sent" rows and
+                // recent "claimed" rows (an attempt still in flight) are left
+                // alone, while stale claims (crashed worker) can be reclaimed.
+                $taken = DB::connection('sqlsrv')->table('notification_deliveries')
+                    ->where('idempotency_key', $key)
+                    ->where(function ($query) {
+                        $query->where('status', 'failed')
+                            ->orWhere(function ($query) {
+                                $query->where('status', 'claimed')
+                                    ->where('updated_at', '<', now()->subMinutes(15));
+                            });
+                    })
+                    ->update([
+                        'status' => 'claimed',
+                        'updated_at' => now(),
+                    ]);
+
+                return $taken > 0;
             }
 
             throw $e;
@@ -68,6 +86,13 @@ class NotificationDelivery extends Model
                 'sent_at' => now(),
                 'updated_at' => now(),
             ]);
+    }
+
+    public static function forget(string $key): void
+    {
+        DB::connection('sqlsrv')->table('notification_deliveries')
+            ->where('idempotency_key', $key)
+            ->delete();
     }
 
     public static function markFailed(string $key): void
