@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Exports\STXT;
+namespace App\Exports\STXI;
 
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithHeadings;

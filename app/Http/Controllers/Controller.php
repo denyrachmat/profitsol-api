@@ -18,7 +18,6 @@ use Illuminate\Routing\Controller as BaseController;
 *      bearerFormat="JWT",
 * ),
 */
-
 class Controller extends BaseController
 {
     use AuthorizesRequests, DispatchesJobs, ValidatesRequests;

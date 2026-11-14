@@ -12,7 +12,7 @@ use App\Traits\PORTAL\GencodeTraits;
 use App\Models\PORTAL\PortalGencode;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Cache;
-use App\Jobs\PORTAl\notifSentQueue;
+use App\Jobs\PORTAL\notifSentQueue;
 use App\Models\User;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Str;
@@ -76,7 +76,7 @@ class FrontPageController extends BaseController
     {
         $this->headerImage = null;
     }
-    public function getFPMenu($id = '', Request $request = null)
+    public function getFPMenu($id = '', ?Request $request = null)
     {
         if (empty($id)) {
             $data = $this->getDataGencode('FP_CONF_MENU', [], [

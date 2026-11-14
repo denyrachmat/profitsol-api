@@ -18,7 +18,7 @@ class ExportReport implements FromCollection, WithHeadings, WithEvents
 
     private $data, $id, $isTemplate;
 
-    public function __construct($data = [], $id, $isTemplate = false)
+    public function __construct($data, $id, $isTemplate = false)
     {
         $this->data = $data;
         $this->id = $id;
