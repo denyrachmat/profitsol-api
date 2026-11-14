@@ -7,6 +7,8 @@ use App\Notifications\PORTAL\PortalEmailNotification;
 use Illuminate\Http\Request;
 use App\Models\PORTAL\PortalNotif;
 use App\Models\PORTAL\NotificationDelivery;
+use App\Models\PORTAL\NotificationFailure;
+use App\Jobs\PORTAl\notifSentQueue;
 use App\Http\Controllers\API\PORTAL\BaseController as BaseController;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -103,23 +105,32 @@ class NotifController extends BaseController
         // Create the in-app row at most once per (publish event, recipient).
         // The unique idempotency key is what makes concurrent duplicates safe.
         $insert = null;
-        if ($portalKey === null || NotificationDelivery::claim($portalKey, $recipient, 'portal')) {
-            $insert = PortalNotif::create([
-                'p_u_username' => $request->pnm_from_users,
-                'pnm_to_users' => $request->pnm_to_users,
-                'pnm_title' => $request->pnm_title,
-                'pnm_content' => $request->pnm_message,
-                'pnm_action_url' => $request->pnm_link,
-                'pnm_icon' => $request->pnm_icon,
-                'pnm_hash_id_location' => $request->pnm_hash_id_location ?? null,
-                'pnm_start_date' => $request->pnm_start_date,
-                'pnm_end_date' => $request->pnm_end_date,
-                'pnm_type' => $request->pnm_type,
-                'pnm_notif_loc' => $request->pnm_notif_loc ?? 'portal'
-            ]);
+        if ($portalKey === null || NotificationDelivery::claim($portalKey, $recipient, 'portal', $idempotencyBase)) {
+            try {
+                $insert = PortalNotif::create([
+                    'p_u_username' => $request->pnm_from_users,
+                    'pnm_to_users' => $request->pnm_to_users,
+                    'pnm_title' => $request->pnm_title,
+                    'pnm_content' => $request->pnm_message,
+                    'pnm_action_url' => $request->pnm_link,
+                    'pnm_icon' => $request->pnm_icon,
+                    'pnm_hash_id_location' => $request->pnm_hash_id_location ?? null,
+                    'pnm_start_date' => $request->pnm_start_date,
+                    'pnm_end_date' => $request->pnm_end_date,
+                    'pnm_type' => $request->pnm_type,
+                    'pnm_notif_loc' => $request->pnm_notif_loc ?? 'portal'
+                ]);
 
-            if ($portalKey !== null) {
-                NotificationDelivery::markSent($portalKey);
+                if ($portalKey !== null) {
+                    NotificationDelivery::markSent($portalKey);
+                }
+            } catch (\Throwable $e) {
+                // Release the claim so a retry can recreate the in-app row.
+                if ($portalKey !== null) {
+                    NotificationDelivery::forget($portalKey);
+                }
+
+                throw $e;
             }
         }
 
@@ -220,7 +231,7 @@ class NotifController extends BaseController
 
         // --- Mail channel (independent of WebPush) ---
         $mailKey = $this->deliveryKey($idempotencyBase, $recipient, 'mail');
-        if ($mailKey === null || NotificationDelivery::claim($mailKey, $recipient, 'mail')) {
+        if ($mailKey === null || NotificationDelivery::claim($mailKey, $recipient, 'mail', $idempotencyBase)) {
             try {
                 if ($user && !empty($user->email)) {
                     $user->notify(new PortalEmailNotification(
@@ -248,6 +259,9 @@ class NotifController extends BaseController
                     NotificationDelivery::markSent($mailKey);
                 }
             } catch (\Throwable $e) {
+                if ($mailKey !== null) {
+                    NotificationDelivery::markFailed($mailKey);
+                }
                 $firstError = $firstError ?: $e;
                 Log::error('sendEmailNotification (mail) failed', [
                     'to' => $to,
@@ -259,7 +273,7 @@ class NotifController extends BaseController
         // --- WebPush channel ---
         if ($user && method_exists($user, 'routeNotificationForWebPush') && $user->pushSubscriptions()->exists()) {
             $pushKey = $this->deliveryKey($idempotencyBase, $recipient, 'webpush');
-            if ($pushKey === null || NotificationDelivery::claim($pushKey, $recipient, 'webpush')) {
+            if ($pushKey === null || NotificationDelivery::claim($pushKey, $recipient, 'webpush', $idempotencyBase)) {
                 try {
                     $user->notify(new PortalEmailNotification(
                         $subject,
@@ -275,6 +289,9 @@ class NotifController extends BaseController
                         NotificationDelivery::markSent($pushKey);
                     }
                 } catch (\Throwable $e) {
+                    if ($pushKey !== null) {
+                        NotificationDelivery::markFailed($pushKey);
+                    }
                     $firstError = $firstError ?: $e;
                     Log::error('sendEmailNotification (webpush) failed', [
                         'to' => $to,
@@ -304,6 +321,49 @@ class NotifController extends BaseController
         }
 
         return hash('sha256', $base . '|' . strtolower(trim($recipient)) . '|' . $channel);
+    }
+
+    /**
+     * Re-dispatch a notification that previously failed. Triggered from the
+     * signed "Resubmit Notification" button in the admin alert email.
+     */
+    public function resubmitFailure(Request $request, $id)
+    {
+        $failure = NotificationFailure::find($id);
+
+        if (!$failure) {
+            return response('Notification failure not found.', 404);
+        }
+
+        // Retry only the channels that were never delivered; channels already
+        // marked "sent" keep their marker and will be skipped.
+        NotificationDelivery::forgetUnsent(
+            (string) $failure->idempotency_base,
+            (string) $failure->recipient
+        );
+
+        $payload = $failure->payload ?? [];
+
+        notifSentQueue::dispatch(
+            $payload['from'] ?? '',
+            $payload['to'] ?? $failure->recipient,
+            $payload['title'] ?? '',
+            $payload['message'] ?? '',
+            $payload['startDate'] ?? null,
+            $payload['endDate'] ?? null,
+            $payload['type'] ?? 'post',
+            $payload['loc'] ?? 'email',
+            $payload['link'] ?? '',
+            $payload['icon'] ?? '',
+            $payload['hashIdLocation'] ?? '',
+            $payload['graph'] ?? null,
+            $payload['preview'] ?? '',
+            $payload['idempotencyBase'] ?? $failure->idempotency_base
+        )->onQueue('notifications');
+
+        $failure->forceFill(['resubmitted_at' => now()])->save();
+
+        return view('PORTAL.resubmitResult', ['failure' => $failure]);
     }
 
 

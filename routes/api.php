@@ -116,6 +116,10 @@ Route::group(['prefix' => 'portal' /* , 'middleware' => ['auth:sanctum','verifie
     // Dashboard
     Route::post('profile', [ProfileController::class, 'store'])->middleware('verified');
     Route::get('countryList', [ProfileController::class, 'getCountryList']);
+    // Signed link from the admin "notification failed" alert e-mail.
+    Route::get('notif/resubmit/{id}', [NotifController::class, 'resubmitFailure'])
+        ->middleware('signed')
+        ->name('portal.notif.resubmit');
     Route::resource('notif', NotifController::class);
 
     Route::resource('gencode', GencodeController::class);
