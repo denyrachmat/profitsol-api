@@ -31,7 +31,7 @@ class syncDeletePSItoBOMQueue implements ShouldQueue
      */
     public function handle(): void
     {
-        $searchData = array_values(array_filter($this->dataPA100, function ($f) use ($this) {
+        $searchData = array_values(array_filter($this->dataPA100, function ($f) {
             return $f['MODEL CODE'] == $this->dataBOM['MODEL_CODE'] &&
                 $f['REVISION'] == $this->dataBOM['REVISION'] &&
                 $f['MAIN PART CODE'] == $this->dataBOM['MAIN_PART_CODE'];

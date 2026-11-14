@@ -103,6 +103,11 @@ return [
         ],
 
         'scanOptions' => [
+            /*
+             * The swagger-php scan mode: classic, hybrid or spec.
+             */
+            'mode' => env('L5_SWAGGER_SCAN_MODE', 'classic'),
+
             /**
              * analyser: defaults to \OpenApi\StaticAnalyser .
              *

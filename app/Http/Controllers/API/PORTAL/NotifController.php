@@ -8,7 +8,7 @@ use Illuminate\Http\Request;
 use App\Models\PORTAL\PortalNotif;
 use App\Models\PORTAL\NotificationDelivery;
 use App\Models\PORTAL\NotificationFailure;
-use App\Jobs\PORTAl\notifSentQueue;
+use App\Jobs\PORTAL\notifSentQueue;
 use App\Http\Controllers\API\PORTAL\BaseController as BaseController;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;

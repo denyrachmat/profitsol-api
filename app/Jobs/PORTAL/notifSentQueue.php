@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Jobs\PORTAl;
+namespace App\Jobs\PORTAL;
 
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;

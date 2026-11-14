@@ -17,7 +17,7 @@ class MediaController extends BaseController
     public function uploadImage(Request $request)
     {
         $request->validate([
-            'file' => 'required|file|image|max:10240', // up to 10 MB
+            'file' => 'required|file|image:allow_svg|max:10240', // up to 10 MB
         ]);
 
         $file = $request->file('file');
