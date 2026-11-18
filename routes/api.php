@@ -71,6 +71,7 @@ use App\Http\Controllers\API\PORTAL\AppController;
 use App\Http\Controllers\API\PORTAL\RoleController;
 use App\Http\Controllers\API\RPA\RPAMasterController;
 use App\Http\Controllers\STXI\EMS2\YMIDeliveryScheduleCompController;
+use App\Http\Controllers\STXI\EMS2\YEIDShortageCutoffController;
 /*
 |--------------------------------------------------------------------------
 | API Routes
@@ -519,6 +520,7 @@ Route::group(['prefix' => 'div'], function () {
         });
 
         Route::post('exportYMIDeliverySchedule', [YMIDeliveryScheduleCompController::class, 'export']);
+        Route::post('exportYEIDShortageCutoff', [YEIDShortageCutoffController::class, 'export']);
     });
 
     Route::group(['prefix' => 'log'], function () {
