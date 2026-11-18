@@ -4,7 +4,7 @@ return [
     'portal_app_code' => env('PROMASYS_PORTAL_APP_CODE'),
 
     'allow_header_auth' => filter_var(
-        env('PROMASYS_ALLOW_HEADER_AUTH', false),
+        env('PROMASYS_ALLOW_HEADER_AUTH', true),
         FILTER_VALIDATE_BOOL
     ),
 
