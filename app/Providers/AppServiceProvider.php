@@ -4,6 +4,8 @@ namespace App\Providers;
 
 use App\Services\PROMASYS\EloquentPromasysNotificationStore;
 use App\Services\PROMASYS\EloquentPromasysPortalStore;
+use App\Services\PROMASYS\PortalPromasysNotificationMailer;
+use App\Services\PROMASYS\PromasysNotificationMailer;
 use App\Services\PROMASYS\PromasysNotificationStore;
 use App\Services\PROMASYS\PromasysPortalStore;
 use Illuminate\Support\ServiceProvider;
@@ -31,6 +33,11 @@ class AppServiceProvider extends ServiceProvider
         $this->app->bind(
             PromasysPortalStore::class,
             EloquentPromasysPortalStore::class
+        );
+
+        $this->app->bind(
+            PromasysNotificationMailer::class,
+            PortalPromasysNotificationMailer::class
         );
     }
 
