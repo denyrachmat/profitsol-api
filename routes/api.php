@@ -336,7 +336,7 @@ Route::group(['prefix' => 'cms'], function () {
     Route::resource('dashboards', DashboardController::class);
 });
 
-Route::group(['prefix' => 'kb', 'middleware' => ['auth:sanctum', EnsureKbAppAccess::class]], function () {
+Route::group(['prefix' => 'kb', 'middleware' => [\App\Http\Middleware\PromasysTokenHeader::class, 'auth:sanctum', EnsureKbAppAccess::class]], function () {
     Route::get('timeline', [TimelineController::class, 'index']);
     Route::get('notifications', [PromasysNotificationController::class, 'index']);
     Route::post('notifications/read-all', [PromasysNotificationController::class, 'markAllRead']);
