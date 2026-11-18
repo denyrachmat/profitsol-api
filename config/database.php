@@ -143,6 +143,19 @@ return [
             'prefix_indexes' => true,
         ],
 
+        'sqlsrv_kanban' => [
+            'driver' => env('DB_KANBAN_DRIVER', 'sqlsrv'),
+            'url' => env('DATABASE_URL'),
+            'host' => env('DB_KANBAN_HOST', 'localhost'),
+            'port' => env('DB_KANBAN_PORT', '1433'),
+            'database' => env('DB_KANBAN_DATABASE', 'forge'),
+            'username' => env('DB_KANBAN_USERNAME', 'forge'),
+            'password' => env('DB_KANBAN_PASSWORD', ''),
+            'charset' => 'utf8',
+            'prefix' => '',
+            'prefix_indexes' => true,
+        ],
+
         'sqlsrv_mrs' => [
             'driver' => env('DB_MRS_DRIVER', 'sqlsrv'),
             'url' => env('DATABASE_URL'),

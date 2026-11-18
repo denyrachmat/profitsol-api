@@ -2,6 +2,10 @@
 
 namespace App\Providers;
 
+use App\Services\PROMASYS\EloquentPromasysNotificationStore;
+use App\Services\PROMASYS\EloquentPromasysPortalStore;
+use App\Services\PROMASYS\PromasysNotificationStore;
+use App\Services\PROMASYS\PromasysPortalStore;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Auth\Notifications\ResetPassword;
@@ -19,7 +23,15 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register()
     {
-        //
+        $this->app->bind(
+            PromasysNotificationStore::class,
+            EloquentPromasysNotificationStore::class
+        );
+
+        $this->app->bind(
+            PromasysPortalStore::class,
+            EloquentPromasysPortalStore::class
+        );
     }
 
     /**

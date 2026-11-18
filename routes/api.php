@@ -28,6 +28,17 @@ use App\Http\Controllers\API\CMS\QuizController;
 use App\Http\Controllers\API\CMS\MediaController;
 use App\Http\Controllers\API\CMS\DatasetController;
 use App\Http\Controllers\API\CMS\DashboardController;
+use App\Http\Controllers\API\PROMASYS\ActivityController;
+use App\Http\Controllers\API\PROMASYS\BoardController;
+use App\Http\Controllers\API\PROMASYS\CardController;
+use App\Http\Controllers\API\PROMASYS\CommentController;
+use App\Http\Controllers\API\PROMASYS\LabelController;
+use App\Http\Controllers\API\PROMASYS\MemberController;
+use App\Http\Controllers\API\PROMASYS\ProjectController;
+use App\Http\Controllers\API\PROMASYS\StageController;
+use App\Http\Controllers\API\PROMASYS\PromasysNotificationController;
+use App\Http\Controllers\API\PROMASYS\TimelineController;
+use App\Http\Middleware\EnsureKbAppAccess;
 use App\Http\Controllers\API\DMS\DocumentController;
 use App\Http\Controllers\API\DMS\FolderController;
 use App\Http\Controllers\API\MACROLIST\macroListController;
@@ -323,6 +334,42 @@ Route::group(['prefix' => 'cms'], function () {
 
     Route::get('dashboards/viewByCode/{code}', [DashboardController::class, 'viewByCode']);
     Route::resource('dashboards', DashboardController::class);
+});
+
+Route::group(['prefix' => 'kb', 'middleware' => ['auth:sanctum', EnsureKbAppAccess::class]], function () {
+    Route::get('timeline', [TimelineController::class, 'index']);
+    Route::get('notifications', [PromasysNotificationController::class, 'index']);
+    Route::post('notifications/read-all', [PromasysNotificationController::class, 'markAllRead']);
+    Route::post('notifications/{notification}/read', [PromasysNotificationController::class, 'markRead']);
+    Route::get('approval-options', [ProjectController::class, 'approvalOptions']);
+    Route::get('projects', [ProjectController::class, 'index']);
+    Route::post('projects', [ProjectController::class, 'store']);
+    Route::get('projects/{project}', [ProjectController::class, 'show']);
+    Route::put('projects/{project}', [ProjectController::class, 'update']);
+    Route::get('projects/{project}/board', [BoardController::class, 'index']);
+    Route::get('projects/{project}/members', [MemberController::class, 'index']);
+    Route::post('projects/{project}/members', [MemberController::class, 'store']);
+    Route::delete('projects/{project}/members/{username}', [MemberController::class, 'destroy']);
+    Route::get('projects/{project}/stages', [StageController::class, 'index']);
+    Route::post('projects/{project}/stages', [StageController::class, 'store']);
+    Route::post('projects/{project}/stages/reorder', [StageController::class, 'reorder']);
+    Route::put('stages/{stage}', [StageController::class, 'update']);
+    Route::delete('stages/{stage}', [StageController::class, 'destroy']);
+    Route::post('projects/{project}/cards', [CardController::class, 'store']);
+    Route::get('cards/{card}', [CardController::class, 'show']);
+    Route::put('cards/{card}', [CardController::class, 'update']);
+    Route::patch('cards/{card}/move', [CardController::class, 'move']);
+    Route::patch('cards/{card}/assign', [CardController::class, 'assign']);
+    Route::post('cards/{card}/archive', [CardController::class, 'archive']);
+    Route::post('cards/{card}/cancel', [CardController::class, 'cancel']);
+    Route::get('projects/{project}/labels', [LabelController::class, 'index']);
+    Route::post('projects/{project}/labels', [LabelController::class, 'store']);
+    Route::post('projects/{project}/labels/import', [LabelController::class, 'import']);
+    Route::put('labels/{label}', [LabelController::class, 'update']);
+    Route::delete('labels/{label}', [LabelController::class, 'destroy']);
+    Route::get('cards/{card}/comments', [CommentController::class, 'index']);
+    Route::post('cards/{card}/comments', [CommentController::class, 'store']);
+    Route::get('cards/{card}/activity', [ActivityController::class, 'index']);
 });
 
 Route::group(['prefix' => 'tos'], function () {
