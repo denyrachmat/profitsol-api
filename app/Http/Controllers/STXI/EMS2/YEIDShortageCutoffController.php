@@ -5,7 +5,9 @@ namespace App\Http\Controllers\STXI\EMS2;
 use App\Http\Controllers\Controller;
 use App\Services\SpreadsheetReaderService;
 use App\Traits\DMS\FolderDocumentTraits;
+use GuzzleHttp\Client;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\ValidationException;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
@@ -47,7 +49,7 @@ class YEIDShortageCutoffController extends Controller
         @set_time_limit(600);
 
         $request->validate([
-            'file' => 'required|file|max:51200',
+            'file' => 'required',
             'folder' => 'required',
         ]);
 
@@ -58,16 +60,18 @@ class YEIDShortageCutoffController extends Controller
             ]);
         }
 
-        $uploaded = $request->file('file');
-        $extension = strtolower((string) $uploaded->getClientOriginalExtension());
-        if (! in_array($extension, ['xlsx', 'xls'], true)) {
-            throw ValidationException::withMessages([
-                'file' => 'The uploaded file must be an Excel workbook.',
-            ]);
+        [$originalPath, $originalName, $createdInputFile] = $this->resolveInputFile($request);
+
+        if ($createdInputFile) {
+            register_shutdown_function(function () use ($originalPath) {
+                if (is_file($originalPath)) {
+                    @unlink($originalPath);
+                }
+            });
         }
 
         try {
-            $spreadsheet = IOFactory::load($uploaded->getRealPath());
+            $spreadsheet = IOFactory::load($originalPath);
         } catch (\Throwable $e) {
             throw ValidationException::withMessages([
                 'file' => 'Unable to read the uploaded workbook: '.$e->getMessage(),
@@ -190,7 +194,7 @@ class YEIDShortageCutoffController extends Controller
         $writer = IOFactory::createWriter($spreadsheet, 'Xlsx');
         $writer->save($tempPath);
 
-        $this->restoreExternalLinks($tempPath, $uploaded->getRealPath());
+        $this->restoreExternalLinks($tempPath, $originalPath);
 
         logger()->info('YEIDShortageCutoffController export completed', [
             'folders' => $folders,
@@ -199,7 +203,7 @@ class YEIDShortageCutoffController extends Controller
         ]);
 
         return response()
-            ->download($tempPath, $this->downloadName($uploaded->getClientOriginalName()))
+            ->download($tempPath, $this->downloadName($originalName))
             ->deleteFileAfterSend(true);
     }
 
@@ -229,6 +233,167 @@ class YEIDShortageCutoffController extends Controller
         }
 
         return array_values(array_unique($folders));
+    }
+
+    private function resolveInputFile(Request $request): array
+    {
+        $uploaded = $request->file('file');
+        if ($uploaded instanceof UploadedFile) {
+            return [$uploaded->getRealPath(), $uploaded->getClientOriginalName(), false];
+        }
+
+        $value = $request->input('file')
+            ?? $request->input('file_path')
+            ?? $request->input('file_url')
+            ?? $request->input('original_file');
+
+        if (is_array($value)) {
+            $value = $value['data'] ?? $value['base64'] ?? $value['content'] ?? $value['value'] ?? $value['file'] ?? null;
+        }
+
+        if (! is_string($value) || trim($value) === '') {
+            throw ValidationException::withMessages([
+                'file' => 'The file field is required.',
+            ]);
+        }
+
+        $value = trim($value);
+
+        $dataUri = $this->parseDataUri($value);
+        if ($dataUri !== null) {
+            [$mime, $name, $binary] = $dataUri;
+            $extension = $this->payloadExtension($mime, $name);
+            $path = $this->writeTempFile($binary, $extension);
+
+            return [$path, $name ?: 'uploaded.'.$extension, true];
+        }
+
+        if (preg_match('#^https?://#i', $value)) {
+            $path = $this->downloadInputFile($value);
+            $name = basename(parse_url($value, PHP_URL_PATH) ?: 'uploaded.xlsx');
+
+            return [$path, urldecode($name), true];
+        }
+
+        if (preg_match('/^[A-Za-z0-9+\/=\s]+$/', $value) && strlen($value) > 100) {
+            $binary = base64_decode(preg_replace('/\s+/', '', $value), true);
+            if ($binary !== false) {
+                $path = $this->writeTempFile($binary, 'xlsx');
+
+                return [$path, 'uploaded.xlsx', true];
+            }
+        }
+
+        if (is_file($value)) {
+            return [$value, basename($value), false];
+        }
+
+        throw ValidationException::withMessages([
+            'file' => 'Unable to read the uploaded file payload.',
+        ]);
+    }
+
+    private function parseDataUri(string $value): ?array
+    {
+        if (! preg_match('/^data:([^,]*),(.*)$/s', $value, $matches)) {
+            return null;
+        }
+
+        $meta = $matches[1];
+        $data = $matches[2];
+        $name = null;
+
+        if (preg_match('/;filename=([^;]+)/i', $meta, $nameMatch)) {
+            $name = urldecode(trim($nameMatch[1]));
+        }
+
+        $mime = trim((string) preg_replace('/;.*$/', '', $meta));
+
+        if (preg_match('/;base64$/i', $meta)) {
+            $binary = base64_decode(rawurldecode($data), true);
+        } else {
+            $binary = rawurldecode($data);
+        }
+
+        if ($binary === false) {
+            return null;
+        }
+
+        return [$mime, $name, $binary];
+    }
+
+    private function writeTempFile(string $binary, string $extension): string
+    {
+        $base = tempnam(sys_get_temp_dir(), 'yeid_src_');
+        if ($base === false) {
+            throw ValidationException::withMessages([
+                'file' => 'Unable to create a temporary file.',
+            ]);
+        }
+
+        @unlink($base);
+        $path = $base.'.'.$extension;
+
+        if (file_put_contents($path, $binary) === false) {
+            throw ValidationException::withMessages([
+                'file' => 'Unable to write the uploaded file.',
+            ]);
+        }
+
+        return $path;
+    }
+
+    private function payloadExtension(string $mime, ?string $name): string
+    {
+        if ($name !== null && preg_match('/\.(xlsx|xls)$/i', $name, $match)) {
+            return strtolower($match[1]);
+        }
+
+        if (stripos($mime, 'spreadsheetml.sheet') !== false) {
+            return 'xlsx';
+        }
+
+        if (stripos($mime, 'ms-excel') !== false) {
+            return 'xls';
+        }
+
+        return 'xlsx';
+    }
+
+    private function downloadInputFile(string $url): string
+    {
+        $base = tempnam(sys_get_temp_dir(), 'yeid_src_');
+        if ($base === false) {
+            throw ValidationException::withMessages([
+                'file' => 'Unable to create a temporary file.',
+            ]);
+        }
+
+        @unlink($base);
+        $path = $base.'.xlsx';
+
+        $client = new Client([
+            'timeout' => 120,
+            'http_errors' => false,
+            'allow_redirects' => true,
+        ]);
+
+        $response = $client->get($url, ['sink' => $path]);
+
+        if (
+            $response->getStatusCode() < 200
+            || $response->getStatusCode() >= 300
+            || ! is_file($path)
+            || filesize($path) === 0
+        ) {
+            @unlink($path);
+
+            throw ValidationException::withMessages([
+                'file' => 'Unable to download the uploaded file.',
+            ]);
+        }
+
+        return $path;
     }
 
     private function relativeFolders($disk, array $folders): array
