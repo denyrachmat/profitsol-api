@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\User;
 use Closure;
 use Illuminate\Http\Request;
 
@@ -17,6 +18,18 @@ class PromasysTokenHeader
 
             if ($token !== '') {
                 $request->headers->set('Authorization', 'Bearer ' . $token);
+            }
+        }
+
+        if (config('promasys.allow_header_auth') && !auth('sanctum')->user()) {
+            $username = trim((string) $request->header('username'));
+
+            if ($username !== '') {
+                $user = User::where('username', $username)->first();
+
+                if ($user) {
+                    auth('sanctum')->setUser($user);
+                }
             }
         }
 
