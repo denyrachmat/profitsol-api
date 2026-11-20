@@ -658,11 +658,14 @@ class YEIDShortageCutoffController extends Controller
 
         if ($startBalance < 0) {
             foreach ($daily as $day => $qty) {
-                if ($qty == 0.0 || ! checkdate($month, $day, $year)) {
+                if ($qty == 0.0) {
                     continue;
                 }
 
-                return new \DateTimeImmutable(sprintf('%04d-%02d-%02d', $year, $month, $day));
+                $date = $this->workingDayDate($year, $month, $day);
+                if ($date !== null) {
+                    return $date;
+                }
             }
 
             return null;
@@ -671,14 +674,40 @@ class YEIDShortageCutoffController extends Controller
         $running = $startBalance;
 
         foreach ($daily as $day => $qty) {
-            if ($qty == 0.0 || ! checkdate($month, $day, $year)) {
+            if ($qty == 0.0) {
                 continue;
             }
 
             $running -= $qty;
 
             if ($running < 0) {
-                return new \DateTimeImmutable(sprintf('%04d-%02d-%02d', $year, $month, $day));
+                return $this->workingDayDate($year, $month, $day);
+            }
+        }
+
+        return null;
+    }
+
+    private function workingDayDate(int $year, int $month, int $index): ?\DateTimeImmutable
+    {
+        if ($index < 1) {
+            return null;
+        }
+
+        $daysInMonth = (int) date('t', strtotime(sprintf('%04d-%02d-01', $year, $month)));
+        $workingDay = 0;
+
+        for ($day = 1; $day <= $daysInMonth; $day++) {
+            $date = new \DateTimeImmutable(sprintf('%04d-%02d-%02d', $year, $month, $day));
+
+            if ((int) $date->format('N') >= 6) {
+                continue;
+            }
+
+            $workingDay++;
+
+            if ($workingDay === $index) {
+                return $date;
             }
         }
 
