@@ -1757,4 +1757,82 @@ class FrontPageController extends BaseController
             'Header configuration saved successfully'
         );
     }
+
+    /**
+     * Default layout used by every front-page post unless the post opts out
+     * (setupTraining.useGlobalSetup = false) and provides its own.
+     */
+    private function postConfDefaults(): array
+    {
+        return [
+            'containerWidth' => 'contained',
+            'pagePadding' => 'comfortable',
+            'showHeader' => true,
+            'mobileFriendly' => false,
+            'header' => ['mode' => 'inherit', 'config' => null],
+        ];
+    }
+
+    /**
+     * Get the global post setup (stored under FP_POST_CONF / "POST_CONFIG").
+     */
+    public function getPostConf()
+    {
+        $row = PortalGencode::where('pgm_code', 'FP_POST_CONF')
+            ->where('pgm_value', 'POST_CONFIG')
+            ->first();
+
+        $config = $this->postConfDefaults();
+
+        if ($row && !empty($row->pgm_value2)) {
+            $decoded = json_decode($row->pgm_value2, true);
+            if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+                $config = array_merge($config, $decoded);
+                if (isset($decoded['header']) && is_array($decoded['header'])) {
+                    $config['header'] = array_merge(
+                        $this->postConfDefaults()['header'],
+                        $decoded['header']
+                    );
+                }
+            }
+        }
+
+        return $this->handleResponse($config, 'Post configuration retrieved successfully');
+    }
+
+    /**
+     * Save the global post setup. Per-post settings still override this when
+     * the post disables "Use global post setup".
+     */
+    public function savePostConf(Request $request)
+    {
+        $config = $request->input('config', []);
+
+        if (!is_array($config)) {
+            return $this->handleError('Invalid post configuration', [], 400);
+        }
+
+        $config = array_merge($this->postConfDefaults(), $config);
+        if (isset($config['header']) && is_array($config['header'])) {
+            $config['header'] = array_merge(
+                $this->postConfDefaults()['header'],
+                $config['header']
+            );
+        }
+
+        PortalGencode::updateOrCreate(
+            [
+                'pgm_code' => 'FP_POST_CONF',
+                'pgm_value' => 'POST_CONFIG',
+            ],
+            [
+                'pgm_code' => 'FP_POST_CONF',
+                'pgm_value' => 'POST_CONFIG',
+                'pgm_value2' => json_encode($config),
+                'pgm_desc' => 'Global Post Configuration',
+            ]
+        );
+
+        return $this->handleResponse($config, 'Post configuration saved successfully');
+    }
 }

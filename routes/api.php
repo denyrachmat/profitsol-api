@@ -173,6 +173,9 @@ Route::group(['prefix' => 'fpmanager'], function () {
     Route::get('getHeaderConf', [FrontPageController::class, 'getHeaderConf']);
     Route::post('saveHeaderConf', [FrontPageController::class, 'saveHeaderConf']);
 
+    Route::get('getPostConf', [FrontPageController::class, 'getPostConf']);
+    Route::post('savePostConf', [FrontPageController::class, 'savePostConf']);
+
     Route::post('saveTags', [FrontPageController::class, 'saveTags']);
     Route::delete('removeTag/{id}/{tag}', [FrontPageController::class, 'removeTag']);
     Route::post('publishPost/{id}/{state?}', [FrontPageController::class, 'publishPost']);
