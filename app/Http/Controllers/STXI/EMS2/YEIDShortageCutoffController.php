@@ -8,6 +8,7 @@ use App\Traits\DMS\FolderDocumentTraits;
 use GuzzleHttp\Client;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
@@ -100,7 +101,7 @@ class YEIDShortageCutoffController extends Controller
 
         $reader = app(SpreadsheetReaderService::class);
         $forecasts = [];
-        foreach (['OCT', 'NOV', 'DEC', 'JAN'] as $month) {
+        foreach (['NOV', 'DEC', 'JAN'] as $month) {
             $forecasts[$month] = isset($monthFiles[$month])
                 ? $this->readMonthFile($reader, $disk->path($monthFiles[$month]))
                 : null;
@@ -111,6 +112,7 @@ class YEIDShortageCutoffController extends Controller
         }
 
         $meta = $this->resolveMonthMeta($sheet);
+        $cpoOpen = $this->openCpoUpTo($meta['OCT']['year'], $meta['OCT']['month']);
         $this->prepareDateColumns($sheet, $meta);
 
         $lastRow = $sheet->getHighestRow();
@@ -143,6 +145,28 @@ class YEIDShortageCutoffController extends Controller
 
                 if ($balances[$month] >= 0) {
                     $sheet->setCellValue($dateCell, '-');
+
+                    continue;
+                }
+
+                if ($month === 'OCT') {
+                    $daily = $cpoOpen[$item] ?? $cpoOpen[$itemKey] ?? [];
+
+                    if (empty($daily)) {
+                        $sheet->setCellValue($dateCell, '-');
+
+                        continue;
+                    }
+
+                    $date = $this->cpoCutoffDate($daily, $starts[$month]);
+
+                    if ($date === null) {
+                        $sheet->setCellValue($dateCell, '-');
+
+                        continue;
+                    }
+
+                    $sheet->setCellValue($dateCell, ExcelDate::PHPToExcel($date));
 
                     continue;
                 }
@@ -708,6 +732,72 @@ class YEIDShortageCutoffController extends Controller
 
             if ($workingDay === $index) {
                 return $date;
+            }
+        }
+
+        return null;
+    }
+
+    protected function openCpoUpTo(int $year, int $month): array
+    {
+        $cutoffEnd = (new \DateTimeImmutable(sprintf('%04d-%02d-01', $year, $month)))
+            ->modify('first day of next month')
+            ->format('Y-m-d');
+
+        try {
+            $rows = DB::connection('sqlsrv_mega_exim')
+                ->table('SSO2_TBL')
+                ->selectRaw('LTRIM(RTRIM(SSO2_MDLCD)) AS ITEM, CONVERT(date, SSO2_DELDT) AS DELDT, SUM(SSO2_ORDQT - SSO2_DELQT) AS QTY')
+                ->whereRaw('SSO2_ORDQT > SSO2_DELQT')
+                ->where('SSO2_CPOTYPE', 'CPO')
+                ->where('SSO2_DELDT', '<', $cutoffEnd)
+                ->groupByRaw('LTRIM(RTRIM(SSO2_MDLCD)), CONVERT(date, SSO2_DELDT)')
+                ->orderByRaw('CONVERT(date, SSO2_DELDT)')
+                ->get();
+        } catch (\Throwable $e) {
+            throw ValidationException::withMessages([
+                'file' => 'Unable to read CPO data: '.$e->getMessage(),
+            ]);
+        }
+
+        $result = [];
+
+        foreach ($rows as $row) {
+            $item = trim((string) $row->ITEM);
+            $date = substr((string) $row->DELDT, 0, 10);
+            $qty = (float) $row->QTY;
+
+            if ($item === '' || $date === '' || $qty <= 0) {
+                continue;
+            }
+
+            $result[$item][$date] = ($result[$item][$date] ?? 0.0) + $qty;
+        }
+
+        return $result;
+    }
+
+    private function cpoCutoffDate(array $daily, float $startBalance): ?\DateTimeImmutable
+    {
+        ksort($daily);
+
+        if ($startBalance < 0) {
+            foreach ($daily as $date => $qty) {
+                if ($qty > 0) {
+                    return new \DateTimeImmutable($date);
+                }
+            }
+
+            return null;
+        }
+
+        $running = $startBalance;
+
+        foreach ($daily as $date => $qty) {
+            $running -= $qty;
+
+            if ($running < 0) {
+                return new \DateTimeImmutable($date);
             }
         }
 
