@@ -750,6 +750,7 @@ class YEIDShortageCutoffController extends Controller
                 ->selectRaw('LTRIM(RTRIM(SSO2_MDLCD)) AS ITEM, CONVERT(date, SSO2_DELDT) AS DELDT, SUM(SSO2_ORDQT - SSO2_DELQT) AS QTY')
                 ->whereRaw('SSO2_ORDQT > SSO2_DELQT')
                 ->where('SSO2_CPOTYPE', 'CPO')
+                ->where('SSO2_BSGRP', 'SME3IIZMRI')
                 ->where('SSO2_DELDT', '<', $cutoffEnd)
                 ->groupByRaw('LTRIM(RTRIM(SSO2_MDLCD)), CONVERT(date, SSO2_DELDT)')
                 ->orderByRaw('CONVERT(date, SSO2_DELDT)')
