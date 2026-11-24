@@ -742,6 +742,7 @@ class YEIDShortageCutoffController extends Controller
     {
         $cutoffEnd = (new \DateTimeImmutable(sprintf('%04d-%02d-01', $year, $month)))
             ->modify('first day of next month')
+            ->modify('+1 day')
             ->format('Y-m-d');
 
         try {
