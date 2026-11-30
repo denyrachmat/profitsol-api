@@ -907,7 +907,7 @@ class FrontPageController extends BaseController
                 $previewHtml .= '<img src="' . e($this->headerImage) . '" alt="" style="max-width:100%;height:auto;border-radius:8px;display:block;margin:0 auto 12px;">';
             }
             if ($previewText !== '') {
-                $previewHtml .= '<p style="color:#666;line-height:1.6;">' . e($previewText) . '</p>';
+                $previewHtml .= '<p style="color:#666;line-height:1.6;">' . nl2br(e($previewText)) . '</p>';
             }
 
             $url = rtrim((string) (config('app.fe_url') ?: config('app.url')), '/');
@@ -1087,14 +1087,14 @@ class FrontPageController extends BaseController
         // ---- first text ----
         if ($text === '' && $content !== null) {
             if (is_string($content)) {
-                $t = trim(strip_tags($content));
+                $t = $this->htmlToPreviewText($content);
                 if ($t !== '') {
                     $text = $t;
                 }
             } elseif (is_array($content)) {
                 foreach (['body', 'html'] as $k) {
                     if (!empty($content[$k]) && is_string($content[$k])) {
-                        $t = trim(strip_tags($content[$k]));
+                        $t = $this->htmlToPreviewText($content[$k]);
                         if ($t !== '') {
                             $text = $t;
                             break;
@@ -1139,6 +1139,99 @@ class FrontPageController extends BaseController
     protected function isSequentialArray(array $a): bool
     {
         return count($a) > 0 && array_keys($a) === range(0, count($a) - 1);
+    }
+
+    /**
+     * Convert an HTML fragment into clean preview text. Embedded attachments
+     * (PDF/file cards and their type chips) are dropped so only the body copy
+     * is shown, block boundaries become line breaks, and entities such as
+     * `&nbsp;` are decoded so the preview keeps its spacing.
+     */
+    protected function htmlToPreviewText(string $html): string
+    {
+        $html = $this->stripEmbeddedAttachments($html);
+
+        $html = preg_replace('/<br\s*\/?>/i', "\n", $html);
+        $html = preg_replace('/<\/(?:p|div|li|ul|ol|tr|td|th|h[1-6]|blockquote|section|article|figure)\s*>/i', "\n", $html);
+        $html = preg_replace('/<(?:p|div|li|ul|ol|tr|h[1-6]|blockquote|section|article|figure)\b[^>]*>/i', "\n", $html);
+
+        $text = html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $text = str_replace("\u{00A0}", ' ', $text);
+        $text = preg_replace('/[ \t]+/u', ' ', $text);
+        $text = preg_replace('/ *\n */u', "\n", $text);
+        $text = preg_replace('/\n{3,}/u', "\n\n", $text);
+
+        return trim($text);
+    }
+
+    /**
+     * Remove attachment markup from an HTML fragment. Attachments are embedded
+     * as `[data-embed]` cards (PDF/file), sometimes preceded by a coloured
+     * file-type chip such as "PDF"; neither belongs in a text preview.
+     */
+    protected function stripEmbeddedAttachments(string $html): string
+    {
+        if (trim($html) === '' || !class_exists(\DOMDocument::class)) {
+            return $html;
+        }
+
+        $previous = libxml_use_internal_errors(true);
+
+        try {
+            $doc = new \DOMDocument('1.0', 'UTF-8');
+            $loaded = $doc->loadHTML(
+                '<?xml encoding="utf-8"?><div id="__preview_root">' . $html . '</div>',
+                LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD
+            );
+
+            if (!$loaded) {
+                return $html;
+            }
+
+            $xpath = new \DOMXPath($doc);
+            $remove = [];
+
+            foreach ($xpath->query('//*[@data-embed or @data-pdf-url or @data-pdf-name or @data-pdf-action or @download]') as $node) {
+                $remove[] = $node;
+            }
+
+            $chips = ['PDF', 'DOC', 'DOCX', 'XLS', 'XLSX', 'PPT', 'PPTX', 'CSV', 'TXT', 'ZIP'];
+            foreach ($xpath->query('//span[@style]') as $span) {
+                $label = strtoupper(trim((string) $span->textContent));
+                $style = strtolower((string) $span->getAttribute('style'));
+                if (in_array($label, $chips, true) && str_contains($style, 'background')) {
+                    $remove[] = $span;
+                }
+            }
+
+            foreach ($remove as $node) {
+                if ($node->parentNode) {
+                    $node->parentNode->removeChild($node);
+                }
+            }
+
+            $root = null;
+            foreach ($doc->getElementsByTagName('div') as $div) {
+                if ($div->getAttribute('id') === '__preview_root') {
+                    $root = $div;
+                    break;
+                }
+            }
+
+            $clean = '';
+            if ($root) {
+                foreach ($root->childNodes as $child) {
+                    $clean .= $doc->saveHTML($child);
+                }
+            }
+
+            return $clean !== '' ? $clean : $html;
+        } catch (\Throwable $e) {
+            return $html;
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
     }
 
     public function getSubscribedData($type, $value, $subscriber = '')
