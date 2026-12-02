@@ -199,7 +199,11 @@ class deliveryMethodToPSIController extends BaseController
             }
         }
 
-        if (!empty($item)) {
+        if (is_array($item)) {
+            if (!empty($item)) {
+                $data->whereIn('MITM_ITMCD', $item);
+            }
+        } elseif (!empty($item)) {
             $data->where('MITM_ITMCD', $item);
         }
 
@@ -449,6 +453,7 @@ class deliveryMethodToPSIController extends BaseController
         $hasil = [];
 
         DLVTYOHist::where('DEL_DATE', $req->date)->delete();
+        $fifoModels = [];
         foreach ($req->data as $key => $value) {
             if (!empty($value['withBarcode'])) {
                 $hasil[] = DLVTYOHist::create([
@@ -463,7 +468,7 @@ class deliveryMethodToPSIController extends BaseController
                     'DRST_SPLITDOCRMK' => $value['split_doc'] == true ? $value['split_doc_remark'] : ''
                 ]);
 
-                $this->fifoUpdateDLV($req->date, $value['model'], true, false);
+                $fifoModels[] = $value['model'];
             }
 
             if (!empty($value['delivery'])) {
@@ -493,6 +498,10 @@ class deliveryMethodToPSIController extends BaseController
                     'DRST_SPLITDOCRMK' => $value['split_doc'] == true ? $value['split_doc_remark'] : ''
                 ]);
             }
+        }
+
+        if (!empty($fifoModels)) {
+            $this->fifoUpdateDLV($req->date, array_values(array_unique($fifoModels)), true, false);
         }
 
         return $this->handleResponse($hasil, 'History delivery added !');
