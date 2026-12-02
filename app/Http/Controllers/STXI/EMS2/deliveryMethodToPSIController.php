@@ -17,6 +17,8 @@ use App\Models\STXI\EMS2\DLVTYOWkRpt;
 use App\Models\STXI\EMS2\TYO_PO_MSTR;
 
 use App\Jobs\STXI\EMS2\DLVSMTTYOEmailQueue;
+use App\Jobs\STXI\EMS2\RecomputeDlvFifo;
+use Illuminate\Support\Facades\Log;
 use App\Exports\STXI\exportDeliveryHist;
 use App\Exports\STXI\ExportDODelivery;
 use App\Exports\STXI\ExportDOWeeklyReport;
@@ -451,8 +453,15 @@ class deliveryMethodToPSIController extends BaseController
     {
         ini_set('max_execution_time', '300');
         $hasil = [];
+        $start = microtime(true);
 
         DLVTYOHist::where('DEL_DATE', $req->date)->delete();
+
+        Log::info('DLVStore delete finished', [
+            'date' => $req->date,
+            'seconds' => round(microtime(true) - $start, 2),
+        ]);
+
         $fifoModels = [];
         foreach ($req->data as $key => $value) {
             if (!empty($value['withBarcode'])) {
@@ -500,8 +509,21 @@ class deliveryMethodToPSIController extends BaseController
             }
         }
 
+        Log::info('DLVStore inserts finished', [
+            'date' => $req->date,
+            'rows' => count($hasil),
+            'seconds' => round(microtime(true) - $start, 2),
+        ]);
+
         if (!empty($fifoModels)) {
-            $this->fifoUpdateDLV($req->date, array_values(array_unique($fifoModels)), true, false);
+            $models = array_values(array_unique($fifoModels));
+            RecomputeDlvFifo::dispatch($req->date, $models);
+
+            Log::info('DLVStore FIFO dispatched', [
+                'date' => $req->date,
+                'models' => count($models),
+                'seconds' => round(microtime(true) - $start, 2),
+            ]);
         }
 
         return $this->handleResponse($hasil, 'History delivery added !');
