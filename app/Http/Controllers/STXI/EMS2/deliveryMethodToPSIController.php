@@ -458,7 +458,7 @@ class deliveryMethodToPSIController extends BaseController
                     'IPP_REMARK' => $value['ipp'],
                     'RANK_REMARK' => $value['rank'],
                     'DEL_DATE' => $req->date,
-                    'DRST_JOBNO' => $value['job'],
+                    'DRST_JOBNO' => $value['job'] ?? null,
                     'DRST_SPLITDOC' => empty($value['split_doc']) ? false : $value['split_doc'],
                     'DRST_SPLITDOCRMK' => $value['split_doc'] == true ? $value['split_doc_remark'] : ''
                 ]);
@@ -474,7 +474,7 @@ class deliveryMethodToPSIController extends BaseController
                     'IPP_REMARK' => $value['ipp'],
                     'RANK_REMARK' => $value['rank'],
                     'DEL_DATE' => $req->date,
-                    'DRST_JOBNO' => $value['job'],
+                    'DRST_JOBNO' => $value['job'] ?? null,
                     'DRST_SPLITDOC' => empty($value['split_doc']) ? false : $value['split_doc'],
                     'DRST_SPLITDOCRMK' => $value['split_doc'] == true ? $value['split_doc_remark'] : ''
                 ]);
@@ -488,7 +488,7 @@ class deliveryMethodToPSIController extends BaseController
                     'IPP_REMARK' => $value['ipp'],
                     'RANK_REMARK' => $value['rank'],
                     'DEL_DATE' => $req->date,
-                    'DRST_JOBNO' => $value['job'],
+                    'DRST_JOBNO' => $value['job'] ?? null,
                     'DRST_SPLITDOC' => empty($value['split_doc']) ? false : $value['split_doc'],
                     'DRST_SPLITDOCRMK' => $value['split_doc'] == true ? $value['split_doc_remark'] : ''
                 ]);
