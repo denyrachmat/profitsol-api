@@ -393,7 +393,7 @@ class autoSyncBOMtoPSIController extends Controller
             'PO FAILURE', 'KO FAILURE', 'DETAIL REMARK', 'CONSIDER PO MRP',
             'CONSIDER KO MRP', 'PROCESS CODE', 'EPSON ORG PART', 'EPSON SPTNO',
             'EPSON MAKERNM', 'BOM REMARK', 'SUB', 'SUB SPTNO', 'SUB MAKERNM',
-            'SUB PA%', 'SUB1', 'SUB1 SPTNO', 'SUB2 SPTNO', 'IEI TEN NO',
+            'SUB PA%', 'SUB1', 'SUB1 SPTNO', 'SUB2', 'SUB2 SPTNO', 'IEI TEN NO',
             'SEC TEN NO', 'TEN RECEIVE DATE', 'CHANGE OVERVIEW', 'TEN_UPDATE_DATE',
         ];
 
