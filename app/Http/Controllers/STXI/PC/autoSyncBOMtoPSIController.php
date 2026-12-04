@@ -4,6 +4,7 @@ namespace App\Http\Controllers\STXI\PC;
 
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -27,55 +28,7 @@ class autoSyncBOMtoPSIController extends Controller
             return (array) $valueDe2;
         }, $getDataPA100);
 
-        $getListModelPart = [];
-        $count = 0;
-
-        foreach ($getDataPA100 as $keyPart => $valuePart) {
-            $getListModelPart['DATA'][$valuePart['MODEL CODE']]['MODEL'] = $valuePart['MODEL CODE'];
-
-            $getListModelPart['EMAIL'][$valuePart['MODEL CODE']]['MODEL'] = $valuePart['MODEL CODE'];
-            $getListModelPart['EMAIL'][$valuePart['MODEL CODE']]['MODEL_DESC'] = $valuePart['MODEL DESC'];
-            $getListModelPart['EMAIL'][$valuePart['MODEL CODE']]['REVISION'] = $valuePart['REVISION'];
-            $getListModelPart['EMAIL'][$valuePart['MODEL CODE']]['IEI_TEN_NO'] = trim($valuePart['IEI TEN NO']) == '' ? 'N/A' : trim($valuePart['IEI TEN NO']);
-            $getListModelPart['EMAIL'][$valuePart['MODEL CODE']]['CHANGE_OVERVIEW'] = $valuePart['CHANGE OVERVIEW'];
-
-            if ($keyPart > 0 && $valuePart['MODEL CODE'] == $getDataPA100[$keyPart - 1]['MODEL CODE']) {
-                $count++;
-            } else {
-                $count = 0;
-            }
-
-            $getListModelPart[$valuePart['MODEL CODE']]['MAIN_PART'][$count] = $valuePart['MAIN PART CODE'];
-        }
-
-        foreach ($getListModelPart['DATA'] ?? [] as $keyPartModel => $valuePartModel) {
-            // Delete Model Part if not approved yet
-            BOMSTX_TBL::where('MODEL_CODE', $valuePartModel['MODEL'])
-                // ->whereIn('MAIN_PART_CODE', array_values($valuePartModel['MAIN_PART']))
-                ->whereNull('APRVDT')
-                ->delete();
-        }
-
-        $revisionCache = [];
-        foreach ($getDataPA100 as $keyData => $valueData) {
-            $revisionKey = $valueData['MODEL CODE'] . '|' . $valueData['REVISION'];
-
-            if (!array_key_exists($revisionKey, $revisionCache)) {
-                $revisionCache[$revisionKey] = BOMSTX_TBL::where('MODEL_CODE', $valueData['MODEL CODE'])
-                    // ->where('MAIN_PART_CODE', $valueData['MAIN PART CODE'])
-                    ->where('REVISION', $valueData['REVISION'])
-                    ->orderBy('TEN_UPDATE_DATE', 'asc')
-                    ->first();
-            }
-
-            $cekDataBOM = $revisionCache[$revisionKey];
-
-            if (!empty($cekDataBOM) && $cekDataBOM->TEN_UPDATE_DATE <> $valueData['TEN_UPDATE_DATE']) {
-                $getDataPA100[$keyData]['REVISION'] = (float)$valueData['REVISION'] + 0.01;
-            }
-        }
-
-        $dataSend = isset($getListModelPart['EMAIL']) ? array_values($getListModelPart['EMAIL']) : [];
+        $payloadHash = $this->hashPayload($getDataPA100);
 
         $mailTo = [
             'hadi.cahyono@smt.co.id',
@@ -101,37 +54,143 @@ class autoSyncBOMtoPSIController extends Controller
             'deny-rachmat@sumitronics.co.jp'
         ];
 
-        if (count($getDataPA100) === 0) {
-            syncBOMToPSINotifQueue::dispatch($dataSend, $mailTo, $mailCc, [])->onQueue('sendEmailQueue');
+        // Serialize the start so two cron triggers cannot both pass the "no
+        // active run" check and start overlapping runs (each of which sends its
+        // own identical summary email). The run row is the durable guard; this
+        // lock only closes the check-then-insert race.
+        $lock = Cache::lock('stxi:pc:syncBOMtoPSI', 300);
 
-            return 'Sync BOM Queued, Data to be updated : 0';
+        if (! $lock->get()) {
+            return 'Sync BOM skipped, another sync is starting';
         }
 
-        // Dispatch each item job individually (a Bus::batch bulk insert would
-        // exceed SQL Server's 2100-parameter limit) and send the notification
-        // only when the run counter reaches zero.
-        $runId = (string) Str::uuid();
+        $runId = null;
 
-        DB::table('bom_sync_runs')->insert([
-            'id' => $runId,
-            'total_jobs' => count($getDataPA100),
-            'pending_jobs' => count($getDataPA100),
-            'payload' => json_encode($dataSend, JSON_INVALID_UTF8_SUBSTITUTE),
-            'mail_to' => json_encode($mailTo),
-            'mail_cc' => json_encode($mailCc),
-            'prep_failed' => json_encode([]),
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        try {
+            // Reap runs that stopped making progress so a stuck run can never
+            // block future syncs forever (and only one trigger reports it).
+            $this->reapStaleRuns();
 
-        foreach ($getDataPA100 as $key => $value) {
-            $job = new syncBOMToPSIQueue($value, $runTime);
-            $job->runId = $runId;
-            $job->onQueue('syncPA100BOMToPSI');
-            dispatch($job);
+            if ($this->hasActiveRun()) {
+                return 'Sync BOM skipped, another sync is still in progress';
+            }
+
+            // Change detection: source data is identical to the last fully
+            // successful run, so there is nothing to sync and no email to send.
+            if ($this->isUnchanged($payloadHash)) {
+                return 'Sync BOM skipped, no changes since the last successful sync';
+            }
+
+            if (count($getDataPA100) === 0) {
+                syncBOMToPSINotifQueue::dispatch([], $mailTo, $mailCc, [])->onQueue('sendEmailQueue');
+
+                $this->recordSuccess($payloadHash);
+
+                return 'Sync BOM Queued, Data to be updated : 0';
+            }
+
+            // Claim the run before releasing the lock so an overlapping trigger
+            // is rejected by hasActiveRun() above.
+            $runId = (string) Str::uuid();
+
+            DB::table('bom_sync_runs')->insert([
+                'id' => $runId,
+                'total_jobs' => count($getDataPA100),
+                'pending_jobs' => count($getDataPA100),
+                'payload' => null,
+                'mail_to' => null,
+                'mail_cc' => null,
+                'prep_failed' => json_encode([]),
+                'payload_hash' => $payloadHash,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        } finally {
+            $lock->release();
         }
 
-        return 'Sync BOM Queued, Data to be updated : ' . count($getDataPA100);
+        try {
+            $getListModelPart = [];
+            $count = 0;
+
+            foreach ($getDataPA100 as $keyPart => $valuePart) {
+                $getListModelPart['DATA'][$valuePart['MODEL CODE']]['MODEL'] = $valuePart['MODEL CODE'];
+
+                $getListModelPart['EMAIL'][$valuePart['MODEL CODE']]['MODEL'] = $valuePart['MODEL CODE'];
+                $getListModelPart['EMAIL'][$valuePart['MODEL CODE']]['MODEL_DESC'] = $valuePart['MODEL DESC'];
+                $getListModelPart['EMAIL'][$valuePart['MODEL CODE']]['REVISION'] = $valuePart['REVISION'];
+                $getListModelPart['EMAIL'][$valuePart['MODEL CODE']]['IEI_TEN_NO'] = trim($valuePart['IEI TEN NO']) == '' ? 'N/A' : trim($valuePart['IEI TEN NO']);
+                $getListModelPart['EMAIL'][$valuePart['MODEL CODE']]['CHANGE_OVERVIEW'] = $valuePart['CHANGE OVERVIEW'];
+
+                if ($keyPart > 0 && $valuePart['MODEL CODE'] == $getDataPA100[$keyPart - 1]['MODEL CODE']) {
+                    $count++;
+                } else {
+                    $count = 0;
+                }
+
+                $getListModelPart[$valuePart['MODEL CODE']]['MAIN_PART'][$count] = $valuePart['MAIN PART CODE'];
+            }
+
+            foreach ($getListModelPart['DATA'] ?? [] as $keyPartModel => $valuePartModel) {
+                // Delete Model Part if not approved yet
+                BOMSTX_TBL::where('MODEL_CODE', $valuePartModel['MODEL'])
+                    // ->whereIn('MAIN_PART_CODE', array_values($valuePartModel['MAIN_PART']))
+                    ->whereNull('APRVDT')
+                    ->delete();
+            }
+
+            $revisionCache = [];
+            foreach ($getDataPA100 as $keyData => $valueData) {
+                $revisionKey = $valueData['MODEL CODE'] . '|' . $valueData['REVISION'];
+
+                if (!array_key_exists($revisionKey, $revisionCache)) {
+                    $revisionCache[$revisionKey] = BOMSTX_TBL::where('MODEL_CODE', $valueData['MODEL CODE'])
+                        // ->where('MAIN_PART_CODE', $valueData['MAIN PART CODE'])
+                        ->where('REVISION', $valueData['REVISION'])
+                        ->orderBy('TEN_UPDATE_DATE', 'asc')
+                        ->first();
+                }
+
+                $cekDataBOM = $revisionCache[$revisionKey];
+
+                if (!empty($cekDataBOM) && $cekDataBOM->TEN_UPDATE_DATE <> $valueData['TEN_UPDATE_DATE']) {
+                    $getDataPA100[$keyData]['REVISION'] = (float)$valueData['REVISION'] + 0.01;
+                }
+            }
+
+            $dataSend = isset($getListModelPart['EMAIL']) ? array_values($getListModelPart['EMAIL']) : [];
+
+            DB::table('bom_sync_runs')->where('id', $runId)->update([
+                'payload' => json_encode($dataSend, JSON_INVALID_UTF8_SUBSTITUTE),
+                'mail_to' => json_encode($mailTo),
+                'mail_cc' => json_encode($mailCc),
+                'updated_at' => now(),
+            ]);
+
+            // Dispatch each item job individually (a Bus::batch bulk insert
+            // would exceed SQL Server's 2100-parameter limit) and send the
+            // notification only when the run counter reaches zero.
+            foreach ($getDataPA100 as $key => $value) {
+                $job = new syncBOMToPSIQueue($value, $runTime);
+                $job->runId = $runId;
+                $job->onQueue('syncPA100BOMToPSI');
+                dispatch($job);
+            }
+
+            return 'Sync BOM Queued, Data to be updated : ' . count($getDataPA100);
+        } catch (\Throwable $e) {
+            // Release the claim so a preparation/dispatch failure does not block
+            // the next run.
+            DB::table('bom_sync_failed_items')->where('batch_id', $runId)->delete();
+            DB::table('bom_sync_runs')->where('id', $runId)->delete();
+
+            logger()->error('BOM sync failed to dispatch', [
+                'run_id' => $runId,
+                'error' => $e->getMessage(),
+            ]);
+
+            return 'Sync BOM failed : ' . Str::limit($e->getMessage(), 500);
+        }
     }
 
     public function syncBOMbyItem($item)
@@ -318,6 +377,149 @@ class autoSyncBOMtoPSIController extends Controller
         }
 
         return $hasil;
+    }
+
+    /**
+     * Stable hash of the PA100 rows so we can tell whether the source data
+     * changed since the last fully successful sync. Only the columns the sync
+     * actually persists are hashed; unrelated/volatile columns returned by the
+     * stored procedure must not defeat the check.
+     */
+    private function hashPayload(array $rows): string
+    {
+        $fields = [
+            'MODEL CODE', 'MODEL DESC', 'REVISION', 'MAIN PART CODE', 'MAIN SPTNO',
+            'MAIN MAKERNM', 'MS NO', 'MODEL QTY', 'PART QTY', 'MAIN PA%',
+            'PO FAILURE', 'KO FAILURE', 'DETAIL REMARK', 'CONSIDER PO MRP',
+            'CONSIDER KO MRP', 'PROCESS CODE', 'EPSON ORG PART', 'EPSON SPTNO',
+            'EPSON MAKERNM', 'BOM REMARK', 'SUB', 'SUB SPTNO', 'SUB MAKERNM',
+            'SUB PA%', 'SUB1', 'SUB1 SPTNO', 'SUB2 SPTNO', 'IEI TEN NO',
+            'SEC TEN NO', 'TEN RECEIVE DATE', 'CHANGE OVERVIEW', 'TEN_UPDATE_DATE',
+        ];
+
+        $normalized = array_map(function ($row) use ($fields) {
+            $picked = [];
+
+            foreach ($fields as $field) {
+                $value = $row[$field] ?? null;
+                $picked[$field] = is_string($value) ? trim($value) : $value;
+            }
+
+            return $picked;
+        }, $rows);
+
+        usort($normalized, function ($a, $b) {
+            $keyA = $a['MODEL CODE'] . '|' . $a['MAIN PART CODE'] . '|' . $a['REVISION'];
+            $keyB = $b['MODEL CODE'] . '|' . $b['MAIN PART CODE'] . '|' . $b['REVISION'];
+
+            return $keyA === $keyB
+                ? strcmp(json_encode($a), json_encode($b))
+                : strcmp($keyA, $keyB);
+        });
+
+        return hash('sha256', json_encode($normalized, JSON_INVALID_UTF8_SUBSTITUTE));
+    }
+
+    private function isUnchanged(string $payloadHash): bool
+    {
+        $state = DB::table('bom_sync_state')->where('id', 'syncBOM')->first();
+
+        return $state !== null
+            && !empty($state->last_hash)
+            && hash_equals((string) $state->last_hash, $payloadHash);
+    }
+
+    private function recordSuccess(string $payloadHash): void
+    {
+        $updated = DB::table('bom_sync_state')
+            ->where('id', 'syncBOM')
+            ->update([
+                'last_hash' => $payloadHash,
+                'last_success_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+        if ($updated === 0) {
+            DB::table('bom_sync_state')->insert([
+                'id' => 'syncBOM',
+                'last_hash' => $payloadHash,
+                'last_success_at' => now(),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+    }
+
+    private function hasActiveRun(): bool
+    {
+        return DB::table('bom_sync_runs')->where('pending_jobs', '>', 0)->exists();
+    }
+
+    /**
+     * Clean up runs that no longer make progress. A stuck run would otherwise
+     * block every later sync forever and its summary email would never be sent.
+     */
+    private function reapStaleRuns(): void
+    {
+        $staleRuns = DB::table('bom_sync_runs')
+            ->where('updated_at', '<', now()->subHours(6))
+            ->get();
+
+        foreach ($staleRuns as $run) {
+            $failed = [];
+
+            if ((int) $run->pending_jobs > 0) {
+                $failed[] = [
+                    'model_code' => null,
+                    'model_desc' => null,
+                    'part_code' => null,
+                    'revision' => null,
+                    'message' => 'Sync stalled: ' . $run->pending_jobs . ' job(s) never completed.',
+                ];
+
+                try {
+                    syncBOMToPSINotifQueue::dispatch(
+                        json_decode($run->payload ?? '[]', true) ?: [],
+                        json_decode($run->mail_to ?? '[]', true) ?: [],
+                        json_decode($run->mail_cc ?? '[]', true) ?: [],
+                        $failed
+                    )->onQueue('sendEmailQueue');
+                } catch (\Throwable $e) {
+                    logger()->error('Failed to dispatch stale BOM sync notification', [
+                        'run_id' => $run->id,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+            }
+
+            DB::table('bom_sync_failed_items')->where('batch_id', $run->id)->delete();
+            DB::table('bom_sync_retry_results')->where('batch_id', $run->id)->delete();
+            DB::table('bom_sync_runs')->where('id', $run->id)->delete();
+
+            logger()->warning('Reaped stale BOM sync run', [
+                'run_id' => $run->id,
+                'total_jobs' => $run->total_jobs,
+                'pending_jobs' => $run->pending_jobs,
+            ]);
+        }
+
+        // Orphaned result rows (their run was already removed) can never be
+        // emailed and would otherwise accumulate.
+        DB::table('bom_sync_failed_items')
+            ->whereNotExists(function ($query) {
+                $query->select(DB::raw(1))
+                    ->from('bom_sync_runs')
+                    ->whereColumn('bom_sync_runs.id', 'bom_sync_failed_items.batch_id');
+            })
+            ->delete();
+
+        DB::table('bom_sync_retry_results')
+            ->whereNotExists(function ($query) {
+                $query->select(DB::raw(1))
+                    ->from('bom_sync_runs')
+                    ->whereColumn('bom_sync_runs.id', 'bom_sync_retry_results.batch_id');
+            })
+            ->delete();
     }
 
     public function updateStockSGL()

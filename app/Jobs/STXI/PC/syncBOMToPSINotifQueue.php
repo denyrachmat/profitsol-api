@@ -21,13 +21,14 @@ class syncBOMToPSINotifQueue implements ShouldQueue
     /**
      * Create a new job instance.
      */
-    public $data, $to, $cc, $failed;
-    public function __construct($data, $to, $cc, $failed = [])
+    public $data, $to, $cc, $failed, $retries;
+    public function __construct($data, $to, $cc, $failed = [], $retries = [])
     {
         $this->data = $data;
         $this->to = $to;
         $this->cc = $cc;
         $this->failed = $failed;
+        $this->retries = $retries;
     }
 
     /**
@@ -37,6 +38,6 @@ class syncBOMToPSINotifQueue implements ShouldQueue
     {
         Mail::to($this->to)
             ->cc($this->cc)
-            ->send(new BOMSyncToPSI($this->data, $this->failed));
+            ->send(new BOMSyncToPSI($this->data, $this->failed, $this->retries));
     }
 }
