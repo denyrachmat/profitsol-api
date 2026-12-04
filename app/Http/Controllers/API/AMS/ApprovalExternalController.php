@@ -8,6 +8,7 @@ use App\Models\AMS\ApprovalApiKey;
 use App\Models\AMS\ApprovalMaster;
 use App\Models\AMS\ApprovalDocSignBox;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Str;
 
 class ApprovalExternalController extends BaseController
@@ -55,12 +56,28 @@ class ApprovalExternalController extends BaseController
             }
         }
 
+        // Resolve the integration source. A specific declared source wins
+        // (external is a trusted path after API-key validation); otherwise use
+        // the caller-provided source or default to external.
+        $declared = strtolower(trim((string) ($approval->ams_source ?? '')));
+        $source = strtolower(trim((string) $request->input('source', '')));
+
+        if ($declared !== '' && $declared !== 'generic') {
+            $source = $declared;
+        }
+
+        if ($source === '') {
+            $source = 'external';
+        }
+
         $getApproval = $this->approveAction(new \App\Http\Requests\AMS\ApprovalRunningApproveActionRequest([
             'username' => $request->username,
             'amsm_id' => $request->amsm_id,
             'stat' => 1,
             'remarks' => $request->remarks ?? 'Approval sent from external app',
             'data' => $request->data,
+            'source' => $source,
+            'source_ref' => $request->input('source_ref'),
             'onApproval' => $request->onApproval ?? [],
             'onDone' => $request->onDone ?? [],
         ]));
@@ -111,20 +128,41 @@ class ApprovalExternalController extends BaseController
     public function registerKey(Request $request)
     {
         $request->validate([
-            'username' => 'required|string',
+            'username' => 'nullable|string|max:100',
             'name' => 'required|string|max:255',
+            'amsm_id' => 'nullable|integer',
             'allowed_amsm_ids' => 'nullable|array',
             'allowed_amsm_ids.*' => 'integer',
         ]);
+
+        $username = trim((string) ($request->input('username') ?: $request->header('username')));
+
+        if ($username === '') {
+            return $this->handleError('Username is required.');
+        }
+
+        $amsmId = $request->filled('amsm_id') ? (int) $request->input('amsm_id') : null;
+
+        if ($amsmId !== null) {
+            if (!ApprovalMaster::where('id', $amsmId)->exists()) {
+                return $this->handleError('Approval workflow not found.');
+            }
+
+            // A key generated from an approval's row is scoped to that workflow.
+            $allowed = [$amsmId];
+        } else {
+            $allowed = $request->allowed_amsm_ids ?: null;
+        }
 
         $rawKey = Str::random(48);
         $hash = hash('sha256', $rawKey);
 
         ApprovalApiKey::create([
-            'p_u_username' => $request->username,
+            'p_u_username' => $username,
             'ak_name' => $request->name,
             'ak_key_hash' => $hash,
-            'ak_allowed_amsm_ids' => $request->allowed_amsm_ids ?? null,
+            'ak_key_encrypted' => Crypt::encryptString($rawKey),
+            'ak_allowed_amsm_ids' => $allowed,
             'ak_active' => true,
         ]);
 
@@ -134,13 +172,61 @@ class ApprovalExternalController extends BaseController
         ], 'API key created successfully');
     }
 
+    /**
+     * List registered API keys (metadata only — the raw key is never stored).
+     * Pass ?amsm_id= to only list keys scoped to that approval workflow.
+     */
+    public function listKeys(Request $request)
+    {
+        $amsmId = $request->filled('amsm_id') ? (int) $request->input('amsm_id') : null;
+
+        $keys = ApprovalApiKey::query()
+            ->orderByDesc('id')
+            ->get();
+
+        if ($amsmId !== null) {
+            $keys = $keys->filter(fn (ApprovalApiKey $key) => in_array(
+                $amsmId,
+                array_map('intval', (array) ($key->ak_allowed_amsm_ids ?? [])),
+                true
+            ));
+        }
+
+        return $this->handleResponse(
+            $keys->map(fn (ApprovalApiKey $key) => [
+                'id' => (int) $key->id,
+                'username' => $key->p_u_username,
+                'name' => $key->ak_name,
+                'allowed_amsm_ids' => array_map('intval', (array) ($key->ak_allowed_amsm_ids ?? [])),
+                'is_active' => (bool) $key->ak_active,
+                'created_at' => $key->created_at,
+            ])->values(),
+            'Data Found !'
+        );
+    }
+
+    /**
+     * Revoke (deactivate) an API key. The raw key cannot be recovered.
+     */
+    public function revokeKey(Request $request, $id)
+    {
+        $key = ApprovalApiKey::find((int) $id);
+
+        if (!$key) {
+            return $this->handleError('API key not found.');
+        }
+
+        $key->update(['ak_active' => false]);
+
+        return $this->handleResponse(['id' => (int) $key->id], 'API key revoked.');
+    }
+
     private function extractApiKey(Request $request)
     {
-        if ($request->header('X-Api-Key')) {
-            return $request->header('X-Api-Key');
-        }
-        $key = $request->input('api_key');
-        return str_starts_with((string) $key, 'ams_') ? substr((string) $key, 4) : $key;
+        $key = (string) ($request->header('X-Api-Key') ?: $request->input('api_key'));
+
+        // Accept both the displayed "ams_..." form and the bare secret.
+        return str_starts_with($key, 'ams_') ? substr($key, 4) : $key;
     }
 
     private function keyCanUseApproval(ApprovalApiKey $key, $amsm_id)

@@ -15,6 +15,15 @@ class ApprovalMaster extends Model
         'p_u_username',
         'ams_idapv',
         'ams_title',
+        'ams_content',
+        'ams_source',
+        'ams_source_config',
+        'ams_content_variables',
+    ];
+
+    protected $casts = [
+        'ams_source_config' => 'array',
+        'ams_content_variables' => 'array',
     ];
 
     public function det() {

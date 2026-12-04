@@ -53,7 +53,11 @@ return [
 
     'url' => env('APP_URL', 'http://localhost'),
 
-    'fe_url' => env('FE_URL'),
+    'fe_url' => env('FE_URL') ?: (
+        env('APP_ENV', 'production') === 'production'
+            ? 'http://192.168.100.32:8081/portal_v2'
+            : 'http://localhost:8080'
+    ),
 
     'asset_url' => env('ASSET_URL', null),
 

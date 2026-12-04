@@ -384,10 +384,10 @@ class HSCodeUploadController extends BaseController
                     'url' => 'https://api.sumitronics-indonesia.com/api/div/log/updateApprovalHSCode'
                     // 'url' => 'http://localhost/STX/stx-api/public/api/div/log/updateApprovalHSCode'
                 ],
+                'source' => 'hs_upload',
                 'msgkey' => 'HSCD_DOCNO'
 
-            ]))->getOriginalContent();
-        }
+            ]))->getOriginalContent();        }
 
         return $hasil;
     }

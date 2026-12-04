@@ -44,8 +44,7 @@ class ApprovalNotification extends Notification
 
         // Direct link into the portal approval page
         // (route: /ams/approvalAction/:token/:tokenHist).
-        $feUrl = rtrim((string) config('app.fe_url', 'http://192.168.100.32:8081/portal_v2/#'), '/');
-        $link = $feUrl . '/ams/approvalAction/' . $this->token;
+        $link = \App\Support\FeUrl::link('ams/approvalAction/' . $this->token);
 
         return (new MailMessage)
                     ->subject($this->subject)

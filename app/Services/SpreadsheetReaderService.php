@@ -2,7 +2,7 @@
 
 namespace App\Services;
 
-use Maatwebsite\Excel\Facades\Excel;
+use PhpOffice\PhpSpreadsheet\IOFactory;
 
 class SpreadsheetReaderService
 {
@@ -21,7 +21,20 @@ class SpreadsheetReaderService
             return [$this->readBiff2($filePath)];
         }
 
-        return Excel::toArray(new \stdClass, $filePath);
+        $reader = IOFactory::createReaderForFile($filePath);
+        $reader->setReadDataOnly(true);
+
+        $spreadsheet = $reader->load($filePath);
+        $sheets = [];
+
+        foreach ($spreadsheet->getAllSheets() as $sheet) {
+            $sheets[] = $sheet->toArray(null, true, false, false);
+        }
+
+        $spreadsheet->disconnectWorksheets();
+        unset($spreadsheet);
+
+        return $sheets;
     }
 
     /**

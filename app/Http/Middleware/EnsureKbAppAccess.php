@@ -15,7 +15,7 @@ class EnsureKbAppAccess
 
     public function handle(Request $request, Closure $next)
     {
-        $user = auth('sanctum')->user();
+        $user = $request->user() ?: auth('sanctum')->user();
 
         if (!$user && config('promasys.allow_header_auth', true)) {
             $username = trim((string) $request->header('username'));

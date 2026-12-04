@@ -20,8 +20,14 @@ use App\Models\CMS\FormMultiDet;
 use App\Models\CMS\FormAnswerDet;
 use App\Models\CMS\FormMasterTitle;
 use App\Models\CMS\FormSetupDet;
+use App\Models\CMS\CmsFormDraft;
 use App\Models\CMS\FormShareDet;
 use App\Models\CMS\FormAMSMapDet;
+use App\Models\CMS\FormSubmission;
+use App\Models\CMS\FormSubmissionItem;
+use App\Models\TICKETING\Ticket;
+use App\Services\CMS\FormApprovalReconciler;
+use App\Services\TICKETING\TicketService;
 use App\Models\PORTAL\PortalNotif;
 use App\Models\PORTAL\PortalGencode;
 use App\Models\MRS\MRSReportMstr;
@@ -364,10 +370,20 @@ class FormController extends BaseController
         $roleIdsForMenu = [];
         if (isset($request->shareFormsRoleID) && is_array($request->shareFormsRoleID) && count($request->shareFormsRoleID) > 0) {
             $roleIdsForMenu = array_values(array_unique(array_filter($request->shareFormsRoleID)));
-        } elseif ($isMainMenu && !empty($request->shareFormsIsRoles) && $request->shareFormsIsRoles && isset($request->shareForms) && is_array($request->shareForms)) {
+        } elseif ($isMainMenu && isset($request->shareForms) && is_array($request->shareForms)) {
+            // Menu access is role-based. If users were shared directly, map
+            // their roles too; otherwise the PortalApp exists but nobody sees
+            // it in the Apps menu.
             foreach ($request->shareForms as $u) {
                 $map = PortalRoleUserMap::where('u_username', $u)->first();
                 if ($map && !in_array($map->rm_role_id, $roleIdsForMenu)) $roleIdsForMenu[] = $map->rm_role_id;
+            }
+        }
+
+        if ($isMainMenu && empty($roleIdsForMenu)) {
+            $ownerRole = PortalRoleUserMap::where('u_username', $request->header('username'))->first();
+            if ($ownerRole && !in_array($ownerRole->rm_role_id, $roleIdsForMenu)) {
+                $roleIdsForMenu[] = $ownerRole->rm_role_id;
             }
         }
 
@@ -406,8 +422,12 @@ class FormController extends BaseController
                             ? 'TOS/Quiz/showLiveForms'
                             : 'TOS/Quiz/showLiveForms',
                         'pnm_hash_id_location' => $randomString,
-                        'pnm_start_date' => $request->has('setupTraining') ? $request->setupTraining['startQuiz'] : date('Y-m-d'),
-                        'pnm_end_date' => $request->has('setupTraining') ? $request->setupTraining['endQuiz'] : NULL,
+                        'pnm_start_date' => is_array($request->setupTraining)
+                            ? ($request->setupTraining['startQuiz'] ?? date('Y-m-d'))
+                            : date('Y-m-d'),
+                        'pnm_end_date' => is_array($request->setupTraining)
+                            ? ($request->setupTraining['endQuiz'] ?? null)
+                            : null,
                         'pnm_notif_loc' => 'portal',
                     ];
 
@@ -642,6 +662,22 @@ class FormController extends BaseController
             }
         }
 
+        if ((int) ($setup['isApproval'] ?? 0) === 1) {
+            $awaitingSubmission = FormSubmission::query()
+                ->where('cfm_id', (int) $request->id)
+                ->where('username', $username)
+                ->where('status', FormSubmission::STATUS_AWAITING_APPROVAL)
+                ->exists();
+
+            if ($awaitingSubmission) {
+                return $this->handleError(
+                    'This submission is waiting for approval. You cannot edit or resubmit it until it is approved or rejected.',
+                    [],
+                    422
+                );
+            }
+        }
+
         if ($formTitle && $formTitle->cfmt_quiz_flag !== 1) {
             $checkSetup = $this->getSetupFormsForForm($request->id);
             $addPeriod = isset($checkSetup['addPeriod']) && ($checkSetup['addPeriod'] === true || $checkSetup['addPeriod'] == 1 || $checkSetup['addPeriod'] === '1');
@@ -660,25 +696,26 @@ class FormController extends BaseController
             }
         }
 
-        $getID = FormAnswerUserDet::where('cfm_id', $request->id)
-            ->where('p_u_username', $request->has('username') ? $request->username : $request->header('username'))
-            ->orderBy('created_at', 'desc')
-            ->first();
+        $submitUsername = $request->has('username')
+            ? $request->username
+            : $request->header('username');
+
+        $maxBatch = FormAnswerUserDet::withTrashed()
+            ->where('cfm_id', $request->id)
+            ->where('p_u_username', $submitUsername)
+            ->max('cfaud_batch');
 
         $needStores = true;
 
-        if (empty($getID)) {
-            $getDeletedID = FormAnswerUserDet::withTrashed()->where('cfm_id', $request->id)
-                ->orderBy('created_at', 'desc')
-                ->first();
+        $nextID = empty($maxBatch) ? 1 : ((int) $maxBatch) + 1;
 
-            $nextID = empty($getDeletedID) ? 1 : $getDeletedID['cfaud_batch'] + 1;
-        } else {
-            $nextID = $getID['cfaud_batch'] + 1;
-        }
-
+        // Explicit batch_id is reserved for editing an existing submission.
         if ($request->has('batch_id') && !empty($request->batch_id)) {
             $nextID = $request->batch_id;
+        } elseif ($request->filled('reuse_batch_id')) {
+            // Retrying a draft (after a failed/rejected attempt) reuses the same
+            // batch instead of stacking duplicate rows in the history table.
+            $nextID = (int) $request->reuse_batch_id;
         }
 
         $checkSetup = $this->getSetupFormsForForm($request->id);
@@ -764,13 +801,25 @@ class FormController extends BaseController
         $hasil = [];
         $batchAnswers = [];
         $dispatchCandidates = [];
+        $syncCandidates = [];
         $submissionSummaries = [];
         $hasQueueItems = false;
         $persistenceFailure = false;
         $transactionFailure = false;
 
+        // When approval is enabled, submit actions are persisted but not
+        // dispatched until AMS reports the approval result. Editing an
+        // already-approved record re-runs the approval workflow, unless the
+        // form configures edit-mode approval as "none".
+        $isEditSubmission = $request->has('batch_id') && !empty($request->batch_id);        $editApprovalMode = strtolower(trim((string) ($checkSetup['approvalEditMode'] ?? '')));
+        $approvalSkippedOnEdit = $isEditSubmission && $editApprovalMode === 'none';
+        $holdForApproval = ((int) ($checkSetup['isApproval'] ?? 0) === 1)
+            && !$approvalSkippedOnEdit
+            && !($isBulk && $bulkMode === 'skip');
+        $awaitingSubmissionIds = [];
+
         try {
-            DB::connection('sqlsrv_cms')->transaction(function () use (&$hasil, &$batchAnswers, &$dispatchCandidates, &$submissionSummaries, &$hasQueueItems, &$persistenceFailure, $ans, $isMultipleMode, $nextID, $request, $checkSetup, $username) {
+            DB::connection('sqlsrv_cms')->transaction(function () use (&$hasil, &$batchAnswers, &$dispatchCandidates, &$syncCandidates, &$submissionSummaries, &$hasQueueItems, &$persistenceFailure, &$awaitingSubmissionIds, $holdForApproval, $ans, $isMultipleMode, $nextID, $request, $checkSetup, $username) {
                 foreach ($ans as $rowIdx => $rowAnswers) {
                     if (!is_array($rowAnswers)) continue;
 
@@ -843,6 +892,39 @@ class FormController extends BaseController
                         break;
                     }
 
+                    $heldForApproval = $holdForApproval && count($plan['items'] ?? []) > 0;
+
+                    if ($heldForApproval) {
+                        // Re-opening a previously failed submission (e.g. retry
+                        // after "quota empty") must override the plan store's
+                        // guard that refuses to move a "failed" parent out of
+                        // failed — otherwise the AMS callback has nothing to
+                        // release and the approval appears to "do nothing".
+                        FormSubmission::where('id', (int) $parent['id'])->update([
+                            'status' => FormSubmission::STATUS_AWAITING_APPROVAL,
+                            'last_error' => null,
+                            'started_at' => null,
+                            'completed_at' => null,
+                            'failed_items' => 0,
+                        ]);
+
+                        // Reset held items that failed before dispatch (approval
+                        // couldn't start) so they run once the approval is done.
+                        FormSubmissionItem::where('submission_id', (int) $parent['id'])
+                            ->where('status', FormSubmissionItem::STATUS_FAILED)
+                            ->whereNull('dispatched_at')
+                            ->update([
+                                'status' => FormSubmissionItem::STATUS_PENDING,
+                                'last_error' => null,
+                                'completed_at' => null,
+                                'attempts' => 0,
+                            ]);
+
+                        $parent['status'] = 'awaiting_approval';
+                        $parent['failed_items'] = 0;
+                        $awaitingSubmissionIds[] = (int) $parent['id'];
+                    }
+
                     $submissionSummaries[] = [
                         'submission_key' => $parent['submission_key'] ?? null,
                         'batch_id' => (int) ($parent['cfaud_batch'] ?? $batchId),
@@ -852,10 +934,23 @@ class FormController extends BaseController
                         'failed_items' => (int) ($parent['failed_items'] ?? 0),
                     ];
 
+                    if ($heldForApproval) {
+                        // Do not dispatch; updateAMSMapping releases these once
+                        // the approval is approved (or cancels on rejection).
+                        continue;
+                    }
+
                     $queueKeys = [];
+                    $syncKeys = [];
                     foreach (($plan['items'] ?? []) as $planItem) {
-                        if (($planItem['effective_execution'] ?? null) === 'queue' && !empty($planItem['idempotency_key'])) {
+                        if (empty($planItem['idempotency_key'])) {
+                            continue;
+                        }
+
+                        if (($planItem['effective_execution'] ?? null) === 'queue') {
                             $queueKeys[] = (string) $planItem['idempotency_key'];
+                        } elseif (($planItem['effective_execution'] ?? null) === 'sync') {
+                            $syncKeys[] = (string) $planItem['idempotency_key'];
                         }
                     }
 
@@ -864,6 +959,13 @@ class FormController extends BaseController
                         $dispatchCandidates[] = [
                             'parent_id' => (int) $parent['id'],
                             'idempotency_keys' => $queueKeys,
+                        ];
+                    }
+
+                    if ($syncKeys !== []) {
+                        $syncCandidates[] = [
+                            'parent_id' => (int) $parent['id'],
+                            'idempotency_keys' => $syncKeys,
                         ];
                     }
                 }
@@ -912,6 +1014,27 @@ class FormController extends BaseController
             return $this->handleError('Form answers and tracking were saved, but queue dispatch failed; processing was not queued.', ['dispatch' => 'failed'], 500);
         }
 
+        foreach ($syncCandidates as $candidate) {
+            $syncItems = \App\Models\CMS\FormSubmissionItem::query()
+                ->where('submission_id', $candidate['parent_id'])
+                ->whereIn('idempotency_key', $candidate['idempotency_keys'])
+                ->whereIn('status', ['pending', 'retrying'])
+                ->orderBy('id')
+                ->get();
+
+            foreach ($syncItems as $syncItem) {
+                try {
+                    (new \App\Jobs\CMS\ProcessFormSubmissionItem((int) $syncItem->id, false))->handle();
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::error('CMS sync submission item failed', [
+                        'submission_item_id' => (int) $syncItem->id,
+                        'exception' => get_class($e),
+                        'message' => $e->getMessage(),
+                    ]);
+                }
+            }
+        }
+
         // RPA - bulk aware
         if (($checkSetup['isRPA'] ?? 0) == 1) {
             if ($isBulk && $bulkMode === 'skip') {
@@ -945,23 +1068,77 @@ class FormController extends BaseController
             }
         }
 
-        if (($checkSetup['isApproval'] ?? 0) == 1) {
+        $approvalStartOk = true;
+        $approvalErrorMessage = null;
+
+        if ((($checkSetup['isApproval'] ?? 0) == 1) && !$approvalSkippedOnEdit) {
+            $approvalResponses = [];
+            $approvalAction = $isEditSubmission ? 'edit' : 'submit';
+
             if ($isBulk && $bulkMode === 'skip') {
                 // skip approval for bulk
             } elseif ($isBulk && $bulkMode === 'perRow') {
                 foreach ($ans as $rowIdx => $rowAns) {
-                    $this->sendApproval(new Request([
+                    $approvalResponses[] = $this->sendApproval(new Request([
                         'idRef' => $request->id,
                         'username' => $request->has('username') ? $request->username : $request->header('username'),
                         'batch_id' => $nextID + $rowIdx,
+                        'action' => $approvalAction,
                     ]));
                 }
             } else {
-                $this->sendApproval(new Request([
+                $approvalResponses[] = $this->sendApproval(new Request([
                     'idRef' => $request->id,
                     'username' => $request->has('username') ? $request->username : $request->header('username'),
+                    'batch_id' => $nextID,
+                    'action' => $approvalAction,
                 ]));
             }
+
+            foreach ($approvalResponses as $approvalResponse) {
+                $approvalPayload = $approvalResponse instanceof \Illuminate\Http\JsonResponse
+                    ? json_decode($approvalResponse->getContent(), true)
+                    : $approvalResponse;
+
+                if (!is_array($approvalPayload) || ($approvalPayload['status'] ?? false) !== true) {
+                    $approvalStartOk = false;
+                    $approvalErrorMessage = is_array($approvalPayload)
+                        ? (string) ($approvalPayload['message'] ?? '')
+                        : '';
+                    break;
+                }
+            }
+        }
+
+        $approvalFailureReason = $approvalErrorMessage !== null && $approvalErrorMessage !== ''
+            ? $approvalErrorMessage
+            : 'Approval could not be started.';
+
+        if (!$approvalStartOk && $awaitingSubmissionIds !== []) {
+            FormSubmission::whereIn('id', $awaitingSubmissionIds)->update([
+                'status' => FormSubmission::STATUS_FAILED,
+                'last_error' => $approvalFailureReason,
+                'completed_at' => now(),
+            ]);
+            FormSubmissionItem::whereIn('submission_id', $awaitingSubmissionIds)->update([
+                'status' => FormSubmissionItem::STATUS_FAILED,
+                'last_error' => $approvalFailureReason,
+                'completed_at' => now(),
+            ]);
+        }
+
+        if ($awaitingSubmissionIds !== []) {
+            return response()->make([
+                'status' => true,
+                'data' => $hasil,
+                'message' => $approvalStartOk
+                    ? 'Form submitted. Waiting for approval before running submit actions.'
+                    : 'Form submitted, but the approval could not be started: '
+                        . $approvalFailureReason
+                        . ' Submit actions were not run.',
+                'submissions' => $submissionSummaries,
+                'awaiting_approval' => $approvalStartOk,
+            ], 200);
         }
 
         if (isset($checkSetup['isNotif']) && $checkSetup['isNotif'] == 1) {
@@ -1096,6 +1273,22 @@ class FormController extends BaseController
             return $this->handleError('Submission not found.', [], 404);
         }
 
+        // The AMS onDone callback is best-effort; reconcile from AMS state so
+        // a lost callback does not leave the submission stuck awaiting forever.
+        if ($submission->status === \App\Models\CMS\FormSubmission::STATUS_AWAITING_APPROVAL) {
+            try {
+                app(FormApprovalReconciler::class)
+                    ->reconcileForm((int) $submission->cfm_id, (int) $submission->cfaud_batch);
+                $submission->refresh();
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning('CMS approval reconciliation failed', [
+                    'submission_key' => $submissionKey,
+                    'exception' => get_class($e),
+                    'message' => $e->getMessage(),
+                ]);
+            }
+        }
+
         $username = (string) ($request->header('username') ?? '');
         if ($username === '') {
             $username = (string) ($request->input('username') ?? '');
@@ -1105,18 +1298,364 @@ class FormController extends BaseController
             return $this->handleError('Forbidden.', [], 403);
         }
 
+        $items = \App\Models\CMS\FormSubmissionItem::query()
+            ->where('submission_id', $submission->id)
+            ->orderBy('id')
+            ->get(['action_key', 'source_field', 'status', 'attempts', 'item_reference', 'result', 'last_error']);
+
+        $itemPayload = [];
+        $downloads = [];
+
+        foreach ($items as $item) {
+            $result = null;
+            if (is_string($item->result) && $item->result !== '') {
+                $decoded = json_decode($item->result, true);
+                if (is_array($decoded)) {
+                    $result = $decoded;
+                }
+            }
+
+            $download = null;
+            if (is_array($result) && !empty($result['file_path'])) {
+                $download = [
+                    'file_name' => $result['file_name'] ?? null,
+                    'file_path' => (string) $result['file_path'],
+                    'content_type' => $result['content_type'] ?? null,
+                    'size' => $result['size'] ?? null,
+                ];
+
+                $downloads[] = array_merge($download, [
+                    'action_key' => (string) $item->action_key,
+                ]);
+            }
+
+            $itemPayload[] = [
+                'action_key' => (string) $item->action_key,
+                'source_field' => $item->source_field,
+                'status' => (string) $item->status,
+                'attempts' => (int) $item->attempts,
+                'reference' => $item->item_reference,
+                'last_error' => $item->last_error,
+                'download' => $download,
+            ];
+        }
+
+        $artifactPayload = [];
+
+        try {
+            if (\Illuminate\Support\Facades\Schema::connection('sqlsrv_cms')->hasTable('cms_form_submission_artifacts')) {
+                $artifacts = \App\Models\CMS\FormSubmissionArtifact::query()
+                    ->where('submission_id', $submission->id)
+                    ->orderBy('id')
+                    ->get([
+                        'action_key',
+                        'format',
+                        'status',
+                        'file_name',
+                        'file_path',
+                        'item_count',
+                        'error',
+                    ]);
+
+                foreach ($artifacts as $artifact) {
+                    $artifactPayload[] = [
+                        'action_key' => (string) $artifact->action_key,
+                        'format' => (string) $artifact->format,
+                        'status' => (string) $artifact->status,
+                        'file_name' => $artifact->file_name,
+                        'file_path' => $artifact->file_path,
+                        'item_count' => (int) $artifact->item_count,
+                        'error' => $artifact->error,
+                    ];
+                }
+            }
+        } catch (\Throwable $e) {
+            $artifactPayload = [];
+        }
+
+        $combine = false;
+
+        try {
+            $setup = $this->getSetupFormsForForm((string) $submission->cfm_id);
+            $parsed = (new \App\Support\CMS\SubmitConfigParser())->parse($setup);
+
+            foreach ($parsed['actions'] as $action) {
+                if (filter_var($action['config']['combine'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+                    $combine = true;
+                    break;
+                }
+            }
+        } catch (\Throwable $e) {
+            $combine = false;
+        }
+
         return $this->handleResponse([
             'submission_key' => (string) $submission->submission_key,
             'batch_id' => (int) $submission->cfaud_batch,
             'cfm_id' => (int) $submission->cfm_id,
             'status' => (string) $submission->status,
+            'combine' => $combine,
             'total_items' => (int) $submission->total_items,
             'completed_items' => (int) $submission->completed_items,
             'failed_items' => (int) $submission->failed_items,
             'created_at' => optional($submission->created_at)->toIso8601String(),
             'started_at' => optional($submission->started_at)->toIso8601String(),
             'completed_at' => optional($submission->completed_at)->toIso8601String(),
+            'items' => $itemPayload,
+            'downloads' => $downloads,
+            'artifacts' => $artifactPayload,
         ], 'Submission status found.');
+    }
+
+    public function listDrafts(Request $request)
+    {
+        $request->validate([
+            'id' => 'required|integer',
+        ]);
+
+        $actor = (string) ($request->user()?->username ?? $request->header('username', ''));
+        $drafts = CmsFormDraft::query()
+            ->where('cfm_id', (int) $request->id)
+            ->where('p_u_username', $actor)
+            ->orderByDesc('updated_at')
+            ->orderByDesc('id')
+            ->get()
+            ->map(fn (CmsFormDraft $draft) => [
+                'id' => (int) $draft->id,
+                'answers' => $draft->cfd_answers ?: [],
+                'source_form_id' => $draft->cfd_source_form_id,
+                'source_batch_id' => $draft->cfd_source_batch_id,
+                'status' => $draft->cfd_status ?: 'draft',
+                'reject_reason' => $draft->cfd_reject_reason,
+                'submission_key' => $draft->cfd_submission_key,
+                'batch_id' => $draft->cfd_cfaud_batch,
+                'updated_at' => optional($draft->updated_at)->toIso8601String(),
+            ])
+            ->values();
+
+        return $this->handleResponse($drafts, 'Drafts found.');
+    }
+
+    public function saveDraft(Request $request)
+    {
+        $request->validate([
+            'id' => 'required|integer',
+            'ans' => 'required|array',
+            'draft_id' => 'nullable|integer',
+            'source_form_id' => 'nullable|integer',
+            'source_batch_id' => 'nullable|integer',
+        ]);
+
+        $actor = (string) ($request->user()?->username ?? $request->header('username', ''));
+
+        if ($actor === '') {
+            return $this->handleError('Username is required.', [], 422);
+        }
+
+        $sourceFormId = $request->filled('source_form_id') ? (int) $request->source_form_id : null;
+        $sourceBatchId = $request->filled('source_batch_id') ? (int) $request->source_batch_id : null;
+
+        $attributes = [
+            'cfm_id' => (int) $request->id,
+            'p_u_username' => $actor,
+            'cfd_answers' => $request->ans,
+        ];
+
+        if ($sourceBatchId !== null) {
+            $attributes['cfd_source_form_id'] = $sourceFormId ?? (int) $request->id;
+            $attributes['cfd_source_batch_id'] = $sourceBatchId;
+        }
+
+        $draft = null;
+
+        if ($request->filled('draft_id')) {
+            $draft = CmsFormDraft::query()
+                ->where('id', (int) $request->draft_id)
+                ->where('cfm_id', (int) $request->id)
+                ->where('p_u_username', $actor)
+                ->first();
+        } elseif ($sourceBatchId !== null) {
+            // Re-editing the same submitted record reuses its existing edit-draft
+            // instead of stacking duplicates in "My drafts".
+            $draft = CmsFormDraft::query()
+                ->where('cfm_id', (int) $request->id)
+                ->where('p_u_username', $actor)
+                ->where('cfd_source_form_id', $attributes['cfd_source_form_id'])
+                ->where('cfd_source_batch_id', $sourceBatchId)
+                ->first();
+        }
+
+        if ($draft && $draft->cfd_status === 'pending_approval') {
+            return $this->handleError(
+                'This draft is waiting for approval and cannot be edited.',
+                [],
+                422
+            );
+        }
+
+        // Saving again returns a rejected/normal draft to plain editable state.
+        $attributes['cfd_status'] = null;
+        $attributes['cfd_reject_reason'] = null;
+
+        if ($draft) {
+            $draft->update($attributes);
+        } else {
+            $draft = CmsFormDraft::create($attributes);
+        }
+
+        return $this->handleResponse([
+            'draft' => [
+                'id' => (int) $draft->id,
+                'answers' => $draft->cfd_answers ?: [],
+                'source_form_id' => $draft->cfd_source_form_id,
+                'source_batch_id' => $draft->cfd_source_batch_id,
+                'status' => $draft->cfd_status ?: 'draft',
+                'reject_reason' => $draft->cfd_reject_reason,
+                'updated_at' => optional($draft->updated_at)->toIso8601String(),
+            ],
+        ], 'Draft saved.');
+    }
+
+    public function deleteDraft(Request $request, $draftId)
+    {
+        $actor = (string) ($request->user()?->username ?? $request->header('username', ''));
+        $draft = CmsFormDraft::query()
+            ->where('id', (int) $draftId)
+            ->where('p_u_username', $actor)
+            ->first();
+
+        if (!$draft) {
+            return $this->handleError('Draft not found.', [], 404);
+        }
+
+        if ($draft->cfd_status === 'pending_approval') {
+            return $this->handleError(
+                'This draft is waiting for approval and cannot be deleted.',
+                [],
+                422
+            );
+        }
+
+        $draft->delete();
+
+        return $this->handleResponse([], 'Draft deleted.');
+    }
+
+    public function submitDrafts(Request $request)
+    {
+        $request->validate([
+            'id' => 'required|integer',
+            'draft_ids' => 'required|array|min:1',
+            'draft_ids.*' => 'integer',
+        ]);
+
+        $actor = (string) ($request->user()?->username ?? $request->header('username', ''));
+        $drafts = CmsFormDraft::query()
+            ->where('cfm_id', (int) $request->id)
+            ->where('p_u_username', $actor)
+            ->whereIn('id', $request->draft_ids)
+            ->orderBy('id')
+            ->get();
+
+        $submitted = [];
+        $failed = [];
+
+        foreach ($drafts as $draft) {
+            if ($draft->cfd_status === 'pending_approval') {
+                $failed[] = [
+                    'draft_id' => (int) $draft->id,
+                    'message' => 'This draft is waiting for approval.',
+                ];
+                continue;
+            }
+
+            $setup = $this->getSetupFormsForForm((int) $draft->cfm_id);
+            $isApproval = ((int) ($setup['isApproval'] ?? 0) === 1);
+
+            $payload = [
+                'id' => (int) $draft->cfm_id,
+                'username' => $actor,
+                'ans' => $draft->cfd_answers ?: [],
+            ];
+
+            // Edit-drafts update the original submitted batch and re-run its
+            // approval flow instead of creating a separate batch.
+            if ($draft->cfd_source_batch_id !== null) {
+                $payload['batch_id'] = (int) $draft->cfd_source_batch_id;
+            } elseif ($draft->cfd_cfaud_batch !== null) {
+                // Retry of the same draft: reuse the batch created previously
+                // instead of stacking duplicate rows in the history table.
+                $payload['reuse_batch_id'] = (int) $draft->cfd_cfaud_batch;
+            }
+
+            $subRequest = new Request($payload);
+
+            $response = $this->storeAnswers($subRequest);
+            $payload = json_decode($response->getContent(), true) ?: [];
+            $success = (bool) ($payload['status'] ?? false);
+
+            if (!$success) {
+                $failed[] = [
+                    'draft_id' => (int) $draft->id,
+                    'message' => (string) ($payload['message'] ?? 'Submit failed.'),
+                ];
+                continue;
+            }
+
+            // Approval forms: keep the draft in "My drafts" and lock it until
+            // AMS resolves. On approval it is removed; on rejection it stays
+            // with the reason (handled by FormApprovalReconciler).
+            if ($isApproval) {
+                $awaiting = (bool) ($payload['awaiting_approval'] ?? false);
+
+                if ($awaiting) {
+                    $summary = $payload['submissions'][0] ?? null;
+
+                    $draft->update([
+                        'cfd_status' => 'pending_approval',
+                        'cfd_submission_key' => $summary['submission_key'] ?? null,
+                        'cfd_cfaud_batch' => isset($summary['batch_id'])
+                            ? (int) $summary['batch_id']
+                            : ($draft->cfd_source_batch_id ?: null),
+                        'cfd_reject_reason' => null,
+                    ]);
+
+                    $submitted[] = (int) $draft->id;
+                    continue;
+                }
+
+                // Approval could not be started: keep the draft, show the reason.
+                $summary = $payload['submissions'][0] ?? null;
+                $batchId = isset($summary['batch_id'])
+                    ? (int) $summary['batch_id']
+                    : ($draft->cfd_cfaud_batch ?: ($draft->cfd_source_batch_id ?: null));
+
+                $draft->update([
+                    'cfd_status' => 'rejected',
+                    'cfd_reject_reason' => (string) ($payload['message'] ?? 'Approval could not be started.'),
+                    'cfd_cfaud_batch' => $batchId,
+                ]);
+
+                $failed[] = [
+                    'draft_id' => (int) $draft->id,
+                    'message' => (string) ($payload['message'] ?? 'Approval could not be started.'),
+                ];
+                continue;
+            }
+
+            // Non-approval forms keep the original behavior (draft consumed).
+            $draft->delete();
+            $submitted[] = (int) $draft->id;
+        }
+
+        if ($submitted === []) {
+            return $this->handleError('No drafts were submitted.', ['failed' => $failed]);
+        }
+
+        return $this->handleResponse([
+            'submitted' => $submitted,
+            'failed' => $failed,
+        ], count($submitted) . ' draft(s) submitted.');
     }
 
     public function storeBulkAnswers(Request $request)
@@ -1610,15 +2149,130 @@ class FormController extends BaseController
 
     public function destroyAnswers($id, $batchID)
     {
+        if (FormSubmission::query()
+            ->where('cfm_id', (int) $id)
+            ->where('cfaud_batch', (int) $batchID)
+            ->where('status', FormSubmission::STATUS_AWAITING_APPROVAL)
+            ->exists()) {
+            return $this->handleError(
+                'This submission is waiting for approval and cannot be deleted.',
+                [],
+                422
+            );
+        }
+
+        // Delete approval (per-action AMS): when configured, the answers are
+        // only removed once the AMS approval is approved.
+        $setup = $this->getSetupFormsForForm((string) $id);
+        $deleteApprovalMode = trim((string) ($setup['approvalDeleteMode'] ?? ''));
+        if ($deleteApprovalMode !== '' && strtolower($deleteApprovalMode) !== 'none') {
+            if ($this->hasPendingDeleteApproval($id, $batchID)) {
+                return $this->handleError(
+                    'A delete request for this submission is already waiting for approval.',
+                    [],
+                    422
+                );
+            }
+
+            $approval = $this->sendApproval(new Request([
+                'idRef' => (int) $id,
+                'username' => (string) (request()->header('username') ?? 'CMS'),
+                'batch_id' => (int) $batchID,
+                'action' => 'delete',
+            ]));
+
+            $payload = $approval instanceof \Illuminate\Http\JsonResponse
+                ? json_decode($approval->getContent(), true)
+                : $approval;
+
+            if (is_array($payload) && ($payload['status'] ?? false) === true) {
+                return $this->handleResponse([], 'Deletion request sent for approval.');
+            }
+
+            return $this->handleError('Failed to send deletion approval request.', [], 422);
+        }
+
         $delete = FormAnswerUserDet::where('cfm_id', $id)
             ->where('cfaud_batch', $batchID)
             ->delete();
 
         if ($delete) {
+            $this->cancelLinkedTicketsForBatch(
+                $id,
+                $batchID,
+                (string) (request()->header('username') ?? 'CMS')
+            );
+
             return $this->handleResponse([], 'Form answers deleted successfully.');
         } else {
             return $this->handleError('Failed to delete form answers.', []);
         }
+    }
+
+    private function cancelLinkedTicketsForBatch($formId, $batchId, string $actor): void
+    {
+        $submissionIds = FormSubmission::query()
+            ->where('cfm_id', (int) $formId)
+            ->where('cfaud_batch', (int) $batchId)
+            ->pluck('id');
+
+        if ($submissionIds->isEmpty()) {
+            return;
+        }
+
+        $references = FormSubmissionItem::query()
+            ->whereIn('submission_id', $submissionIds)
+            ->whereNotNull('item_reference')
+            ->pluck('item_reference')
+            ->filter()
+            ->unique()
+            ->values();
+
+        if ($references->isEmpty()) {
+            return;
+        }
+
+        $service = app(TicketService::class);
+
+        foreach (Ticket::query()->whereIn('tktt_number', $references)->get() as $ticket) {
+            try {
+                $service->cancelFromCms(
+                    $ticket,
+                    $actor,
+                    'CMS form submission deleted. Ticket cancelled automatically.'
+                );
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error('CMS ticket cancellation failed', [
+                    'ticket_id' => (int) $ticket->id,
+                    'form_id' => $formId,
+                    'batch_id' => $batchId,
+                    'exception' => get_class($e),
+                    'message' => $e->getMessage(),
+                ]);
+            }
+        }
+    }
+
+    private function hasPendingDeleteApproval($formId, $batchId): bool
+    {
+        return FormAMSMapDet::query()
+            ->where('cfamd_cfm_id', (int) $formId)
+            ->where('cfamd_cfaud_batch', (int) $batchId)
+            ->where('cfamd_desc', 'delete')
+            ->exists();
+    }
+
+    private function approveDeleteAnswers($formId, $batchId, string $actor = 'AMS'): int
+    {
+        $deleted = FormAnswerUserDet::where('cfm_id', $formId)
+            ->where('cfaud_batch', $batchId)
+            ->delete();
+
+        if ($deleted > 0) {
+            $this->cancelLinkedTicketsForBatch($formId, $batchId, $actor);
+        }
+
+        return $deleted;
     }
 
     /**
@@ -1656,17 +2310,77 @@ class FormController extends BaseController
             return $this->handleError('No rows provided for deletion.', []);
         }
 
-        $deleted = 0;
+        $blocked = [];
         foreach ($pairs as [$formId, $batchId]) {
-            $deleted += FormAnswerUserDet::where('cfm_id', $formId)
+            if (FormSubmission::query()
+                ->where('cfm_id', (int) $formId)
+                ->where('cfaud_batch', (int) $batchId)
+                ->where('status', FormSubmission::STATUS_AWAITING_APPROVAL)
+                ->exists()) {
+                $blocked[] = ['form_id' => $formId, 'batch_id' => $batchId];
+            }
+        }
+
+        if ($blocked !== []) {
+            return $this->handleError(
+                'One or more submissions are waiting for approval and cannot be deleted.',
+                $blocked,
+                422
+            );
+        }
+
+        $deleted = 0;
+        $pendingApproval = 0;
+        $actor = (string) (request()->header('username') ?? 'CMS');
+        foreach ($pairs as [$formId, $batchId]) {
+            $setup = $this->getSetupFormsForForm((string) $formId);
+            $deleteApprovalMode = trim((string) ($setup['approvalDeleteMode'] ?? ''));
+
+            if ($deleteApprovalMode !== '' && strtolower($deleteApprovalMode) !== 'none') {
+                if ($this->hasPendingDeleteApproval($formId, $batchId)) {
+                    continue;
+                }
+
+                $approval = $this->sendApproval(new Request([
+                    'idRef' => (int) $formId,
+                    'username' => $actor,
+                    'batch_id' => (int) $batchId,
+                    'action' => 'delete',
+                ]));
+
+                $payload = $approval instanceof \Illuminate\Http\JsonResponse
+                    ? json_decode($approval->getContent(), true)
+                    : $approval;
+
+                if (is_array($payload) && ($payload['status'] ?? false) === true) {
+                    $pendingApproval++;
+                }
+
+                continue;
+            }
+
+            $deletedRows = FormAnswerUserDet::where('cfm_id', $formId)
                 ->where('cfaud_batch', $batchId)
                 ->delete();
+
+            if ($deletedRows > 0) {
+                $this->cancelLinkedTicketsForBatch($formId, $batchId, $actor);
+            }
+
+            $deleted += $deletedRows;
         }
+
+        $message = $pendingApproval > 0
+            ? ($deleted > 0
+                ? 'Form answers deleted; the rest were sent for approval.'
+                : 'Deletion request(s) sent for approval.')
+            : 'Form answers deleted successfully.';
 
         return $this->handleResponse([
             'deleted' => $deleted,
+            'pending_approval' => $pendingApproval,
             'requested' => count($pairs),
-        ], 'Form answers deleted successfully.');
+        ], $message);
     }
 
     public function viewByLinkForm(Request $request, $link)
@@ -3409,9 +4123,237 @@ PROMPT;
         ], 403);
     }
 
+    /**
+     * AMS approval callback for CMS submissions.
+     *
+     * When the form holds submit actions until approval (legacy isApproval +
+     * Submit Actions), the AMS onDone callback releases them on approval and
+     * cancels them on rejection.
+     */
     public function updateAMSMapping(Request $request)
     {
-        return $this->handleResponse([], 'AMS Mapping updated successfully.');
+        $expected = $this->approvalCallbackKey();
+        $provided = (string) $request->header('X-CMS-Approval-Key');
+
+        if ($expected === '' || !hash_equals($expected, $provided)) {
+            return $this->handleError('Forbidden.', [], 403);
+        }
+
+        $stage = strtolower(trim((string) $request->input('stage', '')));
+        $status = strtolower(trim((string) $request->input(
+            'approval.status',
+            $request->input('status', '')
+        )));
+        $idRef = (int) ($request->input('idRef') ?? 0);
+        $batchId = $request->input('batch_id');
+
+        \Illuminate\Support\Facades\Log::info('CMS approval callback', [
+            'stage' => $stage,
+            'status' => $status,
+            'idRef' => $idRef,
+            'batch_id' => $batchId,
+        ]);
+
+        // onDone only fires once the approval is terminal. onApproval
+        // (intermediate steps) must be ignored; a missing stage is treated as
+        // onDone for backwards compatibility.
+        if (($stage !== '' && $stage !== 'ondone') || $idRef <= 0) {
+            return $this->handleResponse([], 'Approval event ignored.');
+        }
+
+        // Terminal callback: an explicit rejection cancels. Anything else
+        // (approve/approved, or the legacy 'sent' label emitted before the
+        // status fix) means the approval completed, so release the actions.
+        $rejected = in_array($status, ['reject', 'rejected'], true);
+
+        // Delete approvals are tracked with cfamd_desc = 'delete'. On approval
+        // the answers are removed; on rejection the request is simply dropped.
+        $deleteMappings = FormAMSMapDet::query()
+            ->where('cfamd_cfm_id', $idRef)
+            ->when($batchId !== null && $batchId !== '', function ($q) use ($batchId) {
+                $q->where('cfamd_cfaud_batch', (int) $batchId);
+            })
+            ->where('cfamd_desc', 'delete')
+            ->get();
+
+        if ($deleteMappings->isNotEmpty()) {
+            $deleted = 0;
+
+            foreach ($deleteMappings as $mapping) {
+                if (!$rejected) {
+                    $deleted += $this->approveDeleteAnswers(
+                        (int) $mapping->cfamd_cfm_id,
+                        (int) $mapping->cfamd_cfaud_batch,
+                        'AMS'
+                    );
+                }
+            }
+
+            FormAMSMapDet::whereIn('id', $deleteMappings->pluck('id'))->delete();
+
+            return $this->handleResponse([
+                'deleted' => $deleted,
+                'status' => $status,
+                'action' => 'delete',
+            ], $rejected ? 'Deletion request rejected.' : 'Deletion approved and applied.');
+        }
+
+        $query = FormSubmission::query()
+            ->where('cfm_id', $idRef)
+            ->where('status', FormSubmission::STATUS_AWAITING_APPROVAL);
+
+        if ($batchId !== null && $batchId !== '') {
+            $query->where('cfaud_batch', (int) $batchId);
+        }
+
+        $submissions = $query->get();
+        $affected = 0;
+
+        foreach ($submissions as $submission) {
+            if ($rejected) {
+                $this->cancelHeldSubmission($submission, 'Approval was rejected.');
+            } else {
+                $this->releaseHeldSubmission($submission);
+            }
+
+            $affected++;
+        }
+
+        // The approval is final; drop the mapping so the form is editable again.
+        FormAMSMapDet::query()
+            ->where('cfamd_cfm_id', $idRef)
+            ->when($batchId !== null && $batchId !== '', function ($q) use ($batchId) {
+                $q->where('cfamd_cfaud_batch', (int) $batchId);
+            })
+            ->delete();
+
+        return $this->handleResponse(
+            ['released' => $affected, 'status' => $status],
+            'Approval status updated.'
+        );
+    }
+
+    private function releaseHeldSubmission(FormSubmission $submission): void
+    {
+        app(FormApprovalReconciler::class)->release($submission);
+    }
+
+    private function cancelHeldSubmission(FormSubmission $submission, string $reason): void
+    {
+        app(FormApprovalReconciler::class)->cancel($submission, $reason);
+    }
+
+    private function approvalCallbackKey(): string
+    {
+        $configured = trim((string) config('cms.approval_callback_key'));
+
+        if ($configured !== '') {
+            return $configured;
+        }
+
+        return hash_hmac('sha256', 'cms-approval-callback', (string) config('app.key'));
+    }
+
+    /**
+     * Resolve which AMS approval code to use for a given action.
+     *
+     * Precedence:
+     *  - action = edit   → approvalEditMode (fixed code / 'none' / fall through)
+     *  - action = delete → approvalDeleteMode (fixed code / 'none' / fall through)
+     *  - otherwise the conditional rules are evaluated, then the default code.
+     */
+    private function resolveApprovalCode(array $checkSetup, array $dataAnswers, Request $request, string $action): ?string
+    {
+        $defaultCode = $checkSetup['approvalCode'] ?? null;
+
+        $modeKey = $action === 'edit'
+            ? 'approvalEditMode'
+            : ($action === 'delete' ? 'approvalDeleteMode' : null);
+
+        if ($modeKey !== null) {
+            $mode = trim((string) ($checkSetup[$modeKey] ?? ''));
+            if ($mode !== '' && strtolower($mode) !== 'none') {
+                return $mode;
+            }
+            if (strtolower($mode) === 'none') {
+                return null;
+            }
+        }
+
+        $conditions = $checkSetup['approvalConditions'] ?? [];
+        if (!is_array($conditions) || count($conditions) === 0) {
+            return $defaultCode;
+        }
+
+        // Legacy default condition field (older setups stored a single field).
+        $legacyFieldId = $checkSetup['approvalConditionField'] ?? null;
+        if (!$legacyFieldId && !empty($checkSetup['defaultFilterData']) && is_array($checkSetup['defaultFilterData'])) {
+            $filters = $checkSetup['defaultFilterData'];
+            $roleId = trim((string) $request->header('roleid'));
+            // Prefer the role-scoped filter matching the current role; entries
+            // without a role restriction apply to everyone (backward compatible).
+            $matching = array_values(array_filter($filters, function ($f) use ($roleId) {
+                $roles = $f['roles'] ?? [];
+                if (empty($roles) || !is_array($roles)) {
+                    return true;
+                }
+                return $roleId !== '' && in_array($roleId, array_map('strval', $roles), true);
+            }));
+            $firstFilter = $matching[0] ?? ($filters[0] ?? null);
+            if (!empty($firstFilter)) {
+                $colVal = $firstFilter['cols']['value'] ?? $firstFilter['cols']['field'] ?? $firstFilter['cols']['cols'] ?? null;
+                if ($colVal) $legacyFieldId = str_replace('CMS_REPORT_', '', $colVal);
+            }
+        }
+
+        // The creator of the submission drives creator/role conditions.
+        $creator = (string) ($dataAnswers['created_by'] ?? $request->username ?? '');
+
+        foreach ($conditions as $cond) {
+            if (!is_array($cond) || empty($cond['approvalCode'])) {
+                continue;
+            }
+
+            $type = strtolower(trim((string) ($cond['type'] ?? 'field')));
+            $match = false;
+
+            if ($type === 'creator') {
+                $match = $creator !== '' && (string) ($cond['value'] ?? '') === $creator;
+            } elseif ($type === 'role') {
+                $roleId = $creator !== ''
+                    ? PortalRoleUserMap::where('u_username', $creator)->value('rm_role_id')
+                    : null;
+                $match = $roleId !== null && (string) $roleId === (string) ($cond['value'] ?? '');
+            } else {
+                $fieldId = $cond['fieldId'] ?? $legacyFieldId;
+                if (!$fieldId) {
+                    continue;
+                }
+                $fieldKey = 'CMS_REPORT_' . str_replace('CMS_REPORT_', '', (string) $fieldId);
+                $fieldVal = $dataAnswers[$fieldKey] ?? null;
+                $condVal = $cond['value'] ?? null;
+
+                // Multi-select answers may be stored as a JSON array string.
+                if (is_string($fieldVal)) {
+                    $decoded = json_decode($fieldVal, true);
+                    if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+                        $fieldVal = $decoded;
+                    }
+                }
+
+                if (is_array($fieldVal)) {
+                    $match = in_array((string) $condVal, array_map('strval', $fieldVal), true);
+                } else {
+                    $match = $condVal !== null && (string) $condVal === (string) $fieldVal;
+                }
+            }
+
+            if ($match) {
+                return (string) $cond['approvalCode'];
+            }
+        }
+
+        return $defaultCode;
     }
 
     public function sendApproval(Request $request)
@@ -3426,38 +4368,8 @@ PROMPT;
 
         $dataAnswers = $this->showHistory(new Request(), $request->idRef, $request->batch_id)->getOriginalContent()['data']['data'][0] ?? [];
 
-        $approvalCode = $checkSetup['approvalCode'] ?? null;
-        if (!empty($checkSetup['approvalConditions']) && is_array($checkSetup['approvalConditions'])) {
-            $fieldId = $checkSetup['approvalConditionField'] ?? null;
-            if (!$fieldId && !empty($checkSetup['defaultFilterData']) && is_array($checkSetup['defaultFilterData'])) {
-                $filters = $checkSetup['defaultFilterData'];
-                $roleId = trim((string) $request->header('roleid'));
-                // Prefer the role-scoped filter matching the current role; entries
-                // without a role restriction apply to everyone (backward compatible).
-                $matching = array_values(array_filter($filters, function ($f) use ($roleId) {
-                    $roles = $f['roles'] ?? [];
-                    if (empty($roles) || !is_array($roles)) {
-                        return true;
-                    }
-                    return $roleId !== '' && in_array($roleId, array_map('strval', $roles), true);
-                }));
-                $firstFilter = $matching[0] ?? ($filters[0] ?? null);
-                if (!empty($firstFilter)) {
-                    $colVal = $firstFilter['cols']['value'] ?? $firstFilter['cols']['field'] ?? $firstFilter['cols']['cols'] ?? null;
-                    if ($colVal) $fieldId = str_replace('CMS_REPORT_', '', $colVal);
-                }
-            }
-            if ($fieldId) {
-                $fieldKey = 'CMS_REPORT_' . $fieldId;
-                $fieldVal = $dataAnswers[$fieldKey] ?? null;
-                foreach ($checkSetup['approvalConditions'] as $cond) {
-                    if (isset($cond['value']) && (string) $cond['value'] === (string) $fieldVal && !empty($cond['approvalCode'])) {
-                        $approvalCode = $cond['approvalCode'];
-                        break;
-                    }
-                }
-            }
-        }
+        $action = strtolower(trim((string) $request->input('action', 'submit')));
+        $approvalCode = $this->resolveApprovalCode($checkSetup, $dataAnswers, $request, $action);
 
         $getMasterResponse = $this->viewApprovalMasterByApprvCode($approvalCode);
         $getMasterContent = json_decode($getMasterResponse->getContent(), true);
@@ -3474,35 +4386,52 @@ PROMPT;
             'data' => $dataAnswers,
             'onApproval' => [
                 'methods' => 'post',
+                'headers' => ['X-CMS-Approval-Key' => $this->approvalCallbackKey()],
                 'params' => [
-                    'amstd_token' => 'token',
-                    'amshd_remarks' => 'Remarks',
+                    'idRef' => (int) $request->idRef,
+                    'batch_id' => $request->batch_id,
+                    'stage' => 'onApproval',
                 ],
                     'url' => $getUrl . '/api/cms/updateApprovalStatus'
                 // 'url' => 'http://localhost/STX/stx-api/public/api/cms/updateApprovalStatus'
             ],
             'onDone' => [
                 'methods' => 'post',
+                'headers' => ['X-CMS-Approval-Key' => $this->approvalCallbackKey()],
                 'params' => [
-                    'amstd_token' => 'token',
-                    'amshd_remarks' => 'Remarks',
+                    'idRef' => (int) $request->idRef,
+                    'batch_id' => $request->batch_id,
+                    'stage' => 'onDone',
                 ],
                 'url' => $getUrl . '/api/cms/updateApprovalStatus'
                 // 'url' => 'http://localhost/STX/stx-api/public/api/cms/updateApprovalStatus'
+            ],
+            'source' => 'cms',
+            'source_ref' => [
+                'form_id' => (int) $request->idRef,
+                'batch_id' => $request->batch_id,
             ],
             'msgkey' => ''
         ]))->getOriginalContent();
 
         // return $getApproval;
-        if ($getApproval['status'] == true) {
-            // amstd_token
+        if ($getApproval['status'] == true) {            // amstd_token
+            $mappingKey = ['cfamd_cfm_id' => (int) $request->idRef];
+            if ($request->batch_id !== null && $request->batch_id !== '') {
+                $mappingKey['cfamd_cfaud_batch'] = (int) $request->batch_id;
+            }
+
             FormAMSMapDet::updateOrCreate(
-                ['cfamd_cfm_id' => $request->idRef],
+                $mappingKey,
                 [
-                    'cfamd_cfm_id' => $request->idRef,
+                    'cfamd_cfm_id' => (int) $request->idRef,
                     'cfamd_cfaud_batch' => $request->batch_id,
                     'cfamd_amstd_token' => $getApproval['data']['amstd_token'],
-                    'cfamd_desc' => $getApproval['data']['amshd_remarks'],
+                    // 'delete' marks a pending delete-approval; otherwise the
+                    // remarks distinguish it from a submit approval.
+                    'cfamd_desc' => $action === 'delete'
+                        ? 'delete'
+                        : ($getApproval['data']['amshd_remarks'] ?? null),
                 ]
             );
         }

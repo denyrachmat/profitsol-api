@@ -15,8 +15,14 @@ class ApprovalApiKey extends Model
         'p_u_username',
         'ak_name',
         'ak_key_hash',
+        'ak_key_encrypted',
         'ak_allowed_amsm_ids',
         'ak_active',
+    ];
+
+    protected $hidden = [
+        'ak_key_hash',
+        'ak_key_encrypted',
     ];
 
     protected $casts = [

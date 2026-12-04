@@ -1,5 +1,6 @@
 <?php
 use App\Http\Controllers\API\AMS\ApprovalController;
+use App\Http\Controllers\API\AMS\ApprovalDataSourceController;
 use App\Http\Controllers\API\AMS\ApprovalDocSignController;
 use App\Http\Controllers\API\AMS\ApprovalExternalController;
 use App\Http\Controllers\API\AMS\ApprovalRunningController;
@@ -38,7 +39,15 @@ use App\Http\Controllers\API\PROMASYS\ProjectController;
 use App\Http\Controllers\API\PROMASYS\StageController;
 use App\Http\Controllers\API\PROMASYS\PromasysNotificationController;
 use App\Http\Controllers\API\PROMASYS\TimelineController;
+use App\Http\Controllers\API\TICKETING\TicketAdminController;
+use App\Http\Controllers\API\TICKETING\TicketApprovalController;
+use App\Http\Controllers\API\TICKETING\TicketCategoryController;
+use App\Http\Controllers\API\TICKETING\TicketController;
+use App\Http\Controllers\API\TICKETING\TicketMessageController;
+use App\Http\Controllers\API\TICKETING\TicketNotificationController;
+use App\Http\Controllers\API\TICKETING\TicketPriorityController;
 use App\Http\Middleware\EnsureKbAppAccess;
+use App\Http\Middleware\EnsureTicketActor;
 use App\Http\Controllers\API\DMS\DocumentController;
 use App\Http\Controllers\API\DMS\FolderController;
 use App\Http\Controllers\API\MACROLIST\macroListController;
@@ -205,6 +214,13 @@ Route::group(['prefix' => 'fpmanager'], function () {
 
 Route::group(['prefix' => 'ams'], function () {
     Route::resource('approval', ApprovalController::class);
+    Route::get('approval/{id}/usage', [ApprovalController::class, 'usage']);
+    Route::get('approval/{id}/last-data', [ApprovalController::class, 'lastData']);
+
+    // Data-source catalogs for approval content (Ticketing / CMS fields).
+    Route::get('datasource/ticketing-fields', [ApprovalDataSourceController::class, 'ticketingFields']);
+    Route::get('datasource/cms-forms', [ApprovalDataSourceController::class, 'cmsForms']);
+    Route::get('datasource/cms-fields', [ApprovalDataSourceController::class, 'cmsFields']);
     Route::resource('approvalSettings', ApprovalSettingsController::class);
 
     // For sending approval
@@ -224,6 +240,10 @@ Route::group(['prefix' => 'ams'], function () {
     Route::post('external/initialize', [ApprovalExternalController::class, 'initialize']);
     Route::get('external/approvals', [ApprovalExternalController::class, 'listApprovals']);
     Route::post('external/key/register', [ApprovalExternalController::class, 'registerKey']);
+
+    // API key management (Ticketing Settings UI).
+    Route::get('external/keys', [ApprovalExternalController::class, 'listKeys']);
+    Route::delete('external/keys/{id}', [ApprovalExternalController::class, 'revokeKey']);
 });
 
 Route::group(['prefix' => 'dms'], function () {
@@ -296,6 +316,10 @@ Route::group(['prefix' => 'cms'], function () {
     Route::post('uploadImage', [MediaController::class, 'uploadImage']);
 
     Route::post('storeAnswers', [FormController::class, 'storeAnswers']);
+    Route::get('drafts', [FormController::class, 'listDrafts']);
+    Route::post('drafts', [FormController::class, 'saveDraft']);
+    Route::delete('drafts/{draftId}', [FormController::class, 'deleteDraft']);
+    Route::post('submitDrafts', [FormController::class, 'submitDrafts']);
     Route::post('storeBulkAnswers', [FormController::class, 'storeBulkAnswers']);
     Route::get('submissions/{submissionKey}', [FormController::class, 'submissionStatus']);
     Route::post('cloneForm', [FormController::class, 'cloneForm']);
@@ -374,6 +398,40 @@ Route::group(['prefix' => 'kb', 'middleware' => [\App\Http\Middleware\PromasysTo
     Route::get('cards/{card}/comments', [CommentController::class, 'index']);
     Route::post('cards/{card}/comments', [CommentController::class, 'store']);
     Route::get('cards/{card}/activity', [ActivityController::class, 'index']);
+});
+
+Route::post('ticketing/approval-callback', [TicketApprovalController::class, 'callback']);
+
+Route::group(['prefix' => 'ticketing', 'middleware' => [\App\Http\Middleware\PromasysTokenHeader::class, EnsureTicketActor::class]], function () {
+    Route::get('options', [TicketController::class, 'options']);
+    Route::get('card-options', [TicketController::class, 'cardOptions']);
+    Route::get('tickets', [TicketController::class, 'index']);
+    Route::post('tickets', [TicketController::class, 'store']);
+    Route::get('tickets/{ticket}', [TicketController::class, 'show']);
+    Route::patch('tickets/{ticket}', [TicketController::class, 'update']);
+    Route::delete('tickets/{ticket}', [TicketController::class, 'destroy']);
+    Route::post('tickets/{ticket}/messages', [TicketMessageController::class, 'store']);
+    Route::get('tickets/{ticket}/messages', [TicketMessageController::class, 'index']);
+    Route::post('tickets/{ticket}/link-card', [TicketController::class, 'linkCard']);
+
+    Route::get('notifications', [TicketNotificationController::class, 'index']);
+    Route::post('notifications/read-all', [TicketNotificationController::class, 'markAllRead']);
+    Route::post('notifications/{notification}/read', [TicketNotificationController::class, 'markRead']);
+
+    Route::group(['middleware' => [\App\Http\Middleware\EnsureTicketingAdmin::class]], function () {
+        Route::get('settings-options', [TicketController::class, 'settingsOptions']);
+        Route::get('admins', [TicketAdminController::class, 'index']);
+        Route::post('admins', [TicketAdminController::class, 'store']);
+        Route::delete('admins/{username}', [TicketAdminController::class, 'destroy']);
+        Route::get('categories', [TicketCategoryController::class, 'index']);
+        Route::post('categories', [TicketCategoryController::class, 'store']);
+        Route::patch('categories/{category}', [TicketCategoryController::class, 'update']);
+        Route::delete('categories/{category}', [TicketCategoryController::class, 'destroy']);
+        Route::get('priorities', [TicketPriorityController::class, 'index']);
+        Route::post('priorities', [TicketPriorityController::class, 'store']);
+        Route::patch('priorities/{priority}', [TicketPriorityController::class, 'update']);
+        Route::delete('priorities/{priority}', [TicketPriorityController::class, 'destroy']);
+    });
 });
 
 Route::group(['prefix' => 'tos'], function () {

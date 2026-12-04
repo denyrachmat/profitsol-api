@@ -64,11 +64,21 @@ class EmailNotificationQueue implements ShouldQueue
             $convertContent = str_replace(search: "{{fullname}}", replace: "{$getUsers->pud_first_name} {$getUsers->pud_last_name}", subject: $this->content);
         }
 
-        $feUrl = rtrim((string) config('app.fe_url', 'http://192.168.100.32:8081/portal_v2/#'), '/');
-        $convertContent = str_replace(search: "{{linkapproval}}", replace: $feUrl . "/ams/approvalAction/{$this->token}", subject: $convertContent);
+        $approvalLink = \App\Support\FeUrl::link("ams/approvalAction/{$this->token}");
+        $convertContent = str_replace(search: "{{linkapproval}}", replace: $approvalLink, subject: $convertContent);
 
         foreach ($this->dataVar as $keyVar => $valueVar) {
-            $convertContent = str_replace(search: "{{".$keyVar."}}", replace: $valueVar, subject: $convertContent);
+            if (is_array($valueVar) || is_object($valueVar)) {
+                // Loops are not supported in the email body; skip non-scalars.
+                continue;
+            }
+
+            $stringValue = is_bool($valueVar)
+                ? ($valueVar ? 'true' : 'false')
+                : (string) $valueVar;
+
+            $convertContent = str_replace("{{".$keyVar."}}", $stringValue, $convertContent);
+            $convertContent = str_replace("{{\$".$keyVar."}}", $stringValue, $convertContent);
         }
 
         Notification::route('mail', $this->to)->notify(new ApprovalNotification(

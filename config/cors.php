@@ -24,6 +24,7 @@ return [
         'https://portal.sumitronics-indonesia.com',
         'http://192.168.100.32:8081',
         'http://localhost:8080',
+        'http://localhost:9000'
     ],
 
     'allowed_origins_patterns' => [],

@@ -46,8 +46,6 @@ class PortalPromasysNotificationMailer implements PromasysNotificationMailer
             return $link;
         }
 
-        $base = rtrim((string) config('app.fe_url'), '/');
-
-        return $base . '/#/' . ltrim($link, '/');
+        return \App\Support\FeUrl::link($link);
     }
 }

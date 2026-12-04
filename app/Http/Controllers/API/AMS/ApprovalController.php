@@ -10,7 +10,9 @@ use Illuminate\Http\Request;
 use App\Http\Requests\AMS\ApprovalCreateRequest;
 
 use App\Models\AMS\ApprovalMaster;
+use App\Models\AMS\ApprovalHistDetail;
 use App\Models\AMS\ApprovalMapDetail;
+use App\Services\AMS\ApprovalUsageService;
 
 class ApprovalController extends BaseController
 {
@@ -53,6 +55,8 @@ class ApprovalController extends BaseController
             'p_u_username' => $request->header('username'),
             'ams_idapv' => $id,
             'ams_title' => $request->title,
+            'ams_source' => $this->normalizeSource($request->input('ams_source')),
+            'ams_source_config' => $request->input('ams_source_config'),
         ]);
 
         foreach ($request->det as $key => $value) {
@@ -89,9 +93,25 @@ class ApprovalController extends BaseController
      */
     public function update(Request $request, string $id)
     {
-        $createMaster = ApprovalMaster::where('id', $id)->update(array_merge([
-            'p_u_username' => $request->header('username')
-        ], $request->updateHead));
+        $master = ApprovalMaster::find($id);
+
+        if (!$master) {
+            return $this->handleError('Approval workflow not found.', [], 404);
+        }
+
+        $updateHead = is_array($request->updateHead) ? $request->updateHead : [];
+
+        if (array_key_exists('ams_source', $updateHead)) {
+            $updateHead['ams_source'] = $this->normalizeSource($updateHead['ams_source']);
+        }
+
+        // Use the model so array casts (ams_source_config,
+        // ams_content_variables) are JSON-encoded instead of being passed raw
+        // to the query builder ("Array to string conversion").
+        $master->fill(array_merge([
+            'p_u_username' => $request->header('username'),
+        ], $updateHead));
+        $master->save();
 
         if ($request->has('det') && count($request->det) > 0) {
             ApprovalMapDetail::where('amsm_id', $id)->delete();
@@ -106,7 +126,65 @@ class ApprovalController extends BaseController
             }
         }
 
-        return $this->handleResponse($createMaster, 'Approval has been updated');
+        return $this->handleResponse($master->refresh(), 'Approval has been updated');
+    }
+
+    /**
+     * Discover which consumers reference this approval and compute the
+     * effective integration source (auto-detected from usage when not overridden).
+     */
+    public function usage(string $id)
+    {
+        $master = ApprovalMaster::find($id);
+
+        if (!$master) {
+            return $this->handleError('Approval workflow not found.', [], 404);
+        }
+
+        $usage = app(ApprovalUsageService::class)->discover($master);
+
+        return $this->handleResponse($usage, 'Approval usage found.');
+    }
+
+    /**
+     * Return the most recent approval snapshot data (for editor sample/preview).
+     */
+    public function lastData(string $id)
+    {
+        $hist = ApprovalHistDetail::query()
+            ->where('amsm_id', (int) $id)
+            ->orderByDesc('id')
+            ->first();
+
+        if (!$hist) {
+            return $this->handleResponse(['data' => []], 'No approval data yet.');
+        }
+
+        $store = is_string($hist->amshd_paramstore)
+            ? json_decode($hist->amshd_paramstore, true)
+            : $hist->amshd_paramstore;
+
+        $data = is_array($store) && isset($store['data']) && is_array($store['data'])
+            ? $store['data']
+            : [];
+
+        return $this->handleResponse([
+            'data' => $data,
+            'status' => $hist->amshd_stat,
+            'at' => $hist->created_at,
+        ], 'Last approval data.');
+    }
+
+    private function normalizeSource($source): string
+    {
+        $source = strtolower(trim((string) $source));
+        $allowed = (array) config('ams.sources', ['generic', 'auto']);
+
+        if ($source === '') {
+            return 'auto';
+        }
+
+        return in_array($source, $allowed, true) ? $source : 'auto';
     }
 
     /**

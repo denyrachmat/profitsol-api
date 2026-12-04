@@ -49,7 +49,9 @@ class ApprovalSettingsController extends BaseController
             'amssd_autorun' => $request->amssd_autorun,
             'amssd_autorun_chktime' => $request->amssd_autorun_chktime,
             'amssd_content' => $request->amssd_content,
-            'amssd_content_variables' => $request->content_variables,
+            'amssd_content_variables' => $request->has('amssd_content_variables')
+                ? $request->amssd_content_variables
+                : $request->content_variables,
             'amssd_attachment' => $request->amssd_attachment
         ]);
 

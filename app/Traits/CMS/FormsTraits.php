@@ -13,8 +13,11 @@ use App\Models\MRS\MRSReportMstr;
 use App\Models\PORTAL\PortalGencode;
 use App\Models\PORTAL\PortalApp;
 use App\Models\CMS\FormAnswerUserDet;
+use App\Models\CMS\FormSubmission;
+use App\Services\CMS\FormApprovalReconciler;
 use App\Support\SqlDialect;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 use App\Traits\PORTAL\GencodeTraits;
 use Illuminate\Http\Request;
@@ -661,6 +664,105 @@ trait FormsTraits
                         $result[$value->cfaud_batch]['prh_flag'] = $value->prh_flag;
                         // $result[$value->cfaud_batch]['CMS_REPORT_' . $column->value . '_API'] = $this->searchDataOnAPI($column->component->apiOpt ?? [], $value->cfm_val, $result[$value->cfaud_batch]);
                     }
+                }
+            }
+
+            $submissionMap = [];
+
+            // The AMS onDone callback is best-effort; reconcile terminal
+            // approvals/rejections from AMS state so the report (and its edit
+            // button) reflect reality even when the callback was lost.
+            try {
+                app(FormApprovalReconciler::class)->reconcileForm((int) $id, $batchID);
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning('CMS approval reconciliation failed', [
+                    'cfm_id' => (int) $id,
+                    'batch_id' => $batchID,
+                    'exception' => get_class($e),
+                    'message' => $e->getMessage(),
+                ]);
+            }
+
+            try {
+                if (Schema::connection('sqlsrv_cms')->hasTable('cms_form_submissions')) {
+                    $submissions = FormSubmission::query()
+                        ->where('cfm_id', $id)
+                        ->when(!empty($batchID), function ($query) use ($batchID) {
+                            $query->where('cfaud_batch', $batchID);
+                        })
+                        ->get([
+                            'cfm_id',
+                            'cfaud_batch',
+                            'submission_key',
+                            'status',
+                            'total_items',
+                            'completed_items',
+                            'failed_items',
+                        ]);
+
+                    foreach ($submissions as $submission) {
+                        $submissionMap[(int) $submission->cfm_id . '|' . (int) $submission->cfaud_batch] = [
+                            'submission_key' => $submission->submission_key,
+                            'submission_status' => $submission->status,
+                            'submission_total_items' => (int) $submission->total_items,
+                            'submission_completed_items' => (int) $submission->completed_items,
+                            'submission_failed_items' => (int) $submission->failed_items,
+                        ];
+                    }
+                }
+            } catch (\Throwable $e) {
+                $submissionMap = [];
+            }
+
+            foreach ($result as $batchId => &$historyRow) {
+                $historyRow = array_merge($historyRow, $submissionMap[(int) $id . '|' . (int) $batchId] ?? [
+                    'submission_key' => null,
+                    'submission_status' => null,
+                    'submission_total_items' => 0,
+                    'submission_completed_items' => 0,
+                    'submission_failed_items' => 0,
+                ]);
+            }
+            unset($historyRow);
+
+            // Mark batches that have a pending "delete approval" so the UI can
+            // lock their row actions until AMS resolves.
+            try {
+                $deletePendingBatches = \App\Models\CMS\FormAMSMapDet::query()
+                    ->where('cfamd_cfm_id', (int) $id)
+                    ->where('cfamd_desc', 'delete')
+                    ->pluck('cfamd_cfaud_batch')
+                    ->map(fn ($batch) => (int) $batch)
+                    ->all();
+
+                foreach ($result as $batchId => &$historyRow) {
+                    $historyRow['delete_approval_pending'] = in_array((int) $batchId, $deletePendingBatches, true);
+                }
+                unset($historyRow);
+            } catch (\Throwable $e) {
+                // Non-fatal.
+            }
+
+            // While a user has an edit-draft open for a submitted batch, hide
+            // that batch from their submitted history ("moved to My drafts").
+            // Deleting the draft restores it automatically (original data is
+            // never modified until the draft is submitted).
+            $viewer = (string) ($request->header('username') ?? $request->input('viewer') ?? '');
+            if ($viewer !== '') {
+                try {
+                    $editingBatches = \App\Models\CMS\CmsFormDraft::query()
+                        ->where('cfm_id', (int) $id)
+                        ->where('p_u_username', $viewer)
+                        ->whereNotNull('cfd_source_batch_id')
+                        ->pluck('cfd_source_batch_id')
+                        ->map(fn ($batch) => (int) $batch)
+                        ->all();
+
+                    foreach ($editingBatches as $editingBatch) {
+                        unset($result[$editingBatch]);
+                    }
+                } catch (\Throwable $e) {
+                    // Non-fatal: history still renders if drafts table is absent.
                 }
             }
 
