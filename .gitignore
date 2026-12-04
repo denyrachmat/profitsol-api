@@ -5,7 +5,8 @@
 /storage/installed
 /vendor
 .env
-.env.backup
+.env.*
+!.env.example
 .phpunit.result.cache
 docker-compose.override.yml
 Homestead.json
@@ -14,8 +15,3 @@ npm-debug.log
 yarn-error.log
 /.idea
 /.vscode
-/.env
-.env
-.aider*
-.env
-.env
