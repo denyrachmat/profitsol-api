@@ -77,12 +77,12 @@ return [
 
         'la_bim' => [
             'driver' => 'local',
-            'root'   => 'S:/ten/',
+            'root'   => env('LA_BIM_ROOT', '//192.168.100.7/la_bim/ten/'),
         ],
 
         'la_bim_ten_list' => [
             'driver' => 'local',
-            'root'   => 'S:/Technical Notice List/',
+            'root'   => env('LA_BIM_TEN_LIST_ROOT', '//192.168.100.7/la_bim/Technical Notice List/'),
         ],
 
         'root_bim' => [
