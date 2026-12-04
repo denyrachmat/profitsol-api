@@ -114,6 +114,34 @@ Route::get('/whoami', function () {
     ];
 });
 
+Route::get('/_whoami', function () {
+    $whoami = null;
+    if (function_exists('shell_exec')) {
+        $whoami = @shell_exec('whoami /user 2>&1');
+        if ($whoami === null) {
+            $whoami = @shell_exec('whoami 2>&1');
+        }
+    }
+
+    return response()->json([
+        'whoami' => is_string($whoami) ? trim($whoami) : null,
+        'host' => gethostname(),
+        'username' => getenv('USERNAME') ?: ($_SERVER['USERNAME'] ?? null),
+        'userdomain' => getenv('USERDOMAIN') ?: ($_SERVER['USERDOMAIN'] ?? null),
+        'php_user' => get_current_user(),
+        'la_bim_ten' => [
+            'path' => '//192.168.100.7/la_bim/ten',
+            'is_dir' => @is_dir('//192.168.100.7/la_bim/ten'),
+            'readable' => @is_readable('//192.168.100.7/la_bim/ten'),
+        ],
+        'la_bim_ten_list' => [
+            'path' => '//192.168.100.7/la_bim/Technical Notice List',
+            'is_dir' => @is_dir('//192.168.100.7/la_bim/Technical Notice List'),
+            'readable' => @is_readable('//192.168.100.7/la_bim/Technical Notice List'),
+        ],
+    ]);
+});
+
 Route::group(['prefix' => 'portal' /* , 'middleware' => ['auth:sanctum','verified']*/], function () {
     // Settings Menu
     Route::group(['prefix' => 'users'], function () {
