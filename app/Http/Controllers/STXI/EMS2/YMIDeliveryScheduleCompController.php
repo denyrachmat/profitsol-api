@@ -5,6 +5,7 @@ namespace App\Http\Controllers\STXI\EMS2;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 use App\Exports\STXI\EMS2\ExportDeliveryScheduleComp;
 use App\Traits\DMS\FolderDocumentTraits;
@@ -17,16 +18,48 @@ class YMIDeliveryScheduleCompController extends Controller
 
     public function export(Request $request)
     {
-        // Validate the request parameters
+        @ini_set('memory_limit', '1024M');
+        @set_time_limit(600);
+
+        // Validate the request parameters. `folder` may be sent as an array for
+        // the normal "whole" workflow or as a scalar when the CMS queue action
+        // uses iteration=each (one folder per run).
         $request->validate([
-            'inc' => 'required|integer',
-            'dec' => 'required|integer',
+            'inc' => 'required|numeric',
+            'dec' => 'required|numeric',
             'bg' => 'required|string',
-            'folder' => 'required|array',
-            'folder.*' => 'required|string',
+            'folder' => 'required',
             'pattern' => 'nullable',
             'patterns' => 'nullable',
         ]);
+
+        $folderInput = $request->input('folder');
+
+        if (is_string($folderInput)) {
+            $decodedFolders = json_decode($folderInput, true);
+            $folderInput = is_array($decodedFolders) ? $decodedFolders : [$folderInput];
+        }
+
+        if (!is_array($folderInput)) {
+            throw ValidationException::withMessages([
+                'folder' => 'The folder field must be a folder path or an array of folder paths.',
+            ]);
+        }
+
+        $folders = array_values(array_unique(array_filter(
+            array_map(function ($valueFolder) {
+                return is_string($valueFolder) ? trim($valueFolder) : null;
+            }, $folderInput),
+            function ($valueFolder) {
+                return $valueFolder !== null && $valueFolder !== '';
+            }
+        )));
+
+        if ($folders === []) {
+            throw ValidationException::withMessages([
+                'folder' => 'At least one folder is required.',
+            ]);
+        }
 
         // `patterns` may arrive as a real array, a JSON string or a comma-separated
         // string; `pattern` (single) is still accepted. Default ["*"] = all files.
@@ -50,7 +83,7 @@ class YMIDeliveryScheduleCompController extends Controller
         $disk = $this->installDisk('ems2_yeid_root');
 
         $matchedFiles = [];
-        foreach ($request->folder as $valueFolder) {
+        foreach ($folders as $valueFolder) {
             $visited = [];
             $matchedFiles = array_merge(
                 $matchedFiles,
@@ -80,6 +113,12 @@ class YMIDeliveryScheduleCompController extends Controller
             ->where('MITM_SECCD', 'EXIM-MRC')
             ->get()
             ->toArray();
+
+        $itemMap = [];
+        foreach ($getItem as $item) {
+            $itemMap[(string) $item->MITM_ITMCD_YEID] = $item;
+        }
+        unset($getItem);
 
         foreach ($matchedFiles as $file) {
             $fileName = basename($file);
@@ -117,12 +156,8 @@ class YMIDeliveryScheduleCompController extends Controller
             }
 
             // Build a row keyed by the master item matching the raw cell value.
-            $buildRow = function (string $itemCode, ?float $qty, ?string $indicatedDate, array $fcMonths) use ($getItem, $mrpDate) {
-                $checkItem = array_filter($getItem, function ($item) use ($itemCode) {
-                    return $item->MITM_ITMCD_YEID === $itemCode;
-                });
-
-                $dataItem = !empty($checkItem) ? array_values($checkItem)[0] : null;
+            $buildRow = function (string $itemCode, ?float $qty, ?string $indicatedDate, array $fcMonths) use ($itemMap, $mrpDate) {
+                $dataItem = $itemMap[$itemCode] ?? null;
 
                 return [
                     'item_stxi' => $dataItem->MITM_ITMCD ?? null,
@@ -165,16 +200,11 @@ class YMIDeliveryScheduleCompController extends Controller
         // overlapping items, and items seen only in older files are kept.
         $listFC = $this->mergeForecastPerMrpDate($listFC);
 
-        logger()->info('YMIDeliveryScheduleCompController export', [
-            'FC' => $listFC,
-            'DS' => $rows,
+        logger()->info('YMIDeliveryScheduleCompController export completed', [
+            'files' => count($matchedFiles),
+            'fc_rows' => array_sum(array_map('count', $listFC)),
+            'ds_rows' => array_sum(array_map('count', $rows)),
         ]);
-
-        // logger()->info('YMIDeliveryScheduleCompController export', [
-        //     'files' => $matchedFiles,
-        //     'row_count' => array_sum(array_map('count', $rows)),
-        //     'row_count_per_file' => array_map('count', $rows),
-        // ]);
 
         // Drop unmatched rows (blank item code) per file, then drop files left
         // empty. Filtering the outer array by 'item_stxi' would test a whole
@@ -187,7 +217,7 @@ class YMIDeliveryScheduleCompController extends Controller
                 'inc' => (int) $request->inc,
                 'dec' => (int) $request->dec,
                 'bg' => $request->bg,
-                'folders' => $request->folder,
+                'folders' => $folders,
                 'patterns' => $patterns,
                 'files' => $matchedFiles,
             ], $rows),

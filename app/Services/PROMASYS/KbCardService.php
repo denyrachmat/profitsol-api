@@ -368,6 +368,11 @@ class KbCardService
             }
         }
 
+        // Promasys is the source of truth for a linked ticket's execution
+        // fields; push the card changes back onto the ticket.
+        app(\App\Services\TICKETING\TicketCardSyncService::class)
+            ->syncTicketFromCard($result['card'], $actor);
+
         return $result['card'];
     }
 
@@ -401,7 +406,7 @@ class KbCardService
         ?int $afterCardId,
         int $version
     ): KbCard {
-        return DB::connection('sqlsrv_kanban')->transaction(function () use ($card, $actor, $targetStageId, $beforeCardId, $afterCardId, $version) {
+        $moved = DB::connection('sqlsrv_kanban')->transaction(function () use ($card, $actor, $targetStageId, $beforeCardId, $afterCardId, $version) {
             $current = $this->lockedCard($card, $version);
             $current->loadMissing('stage');
 
@@ -619,6 +624,11 @@ class KbCardService
 
             return KbCard::findOrFail($current->id)->load(['stage', 'labels']);
         });
+
+        app(\App\Services\TICKETING\TicketCardSyncService::class)
+            ->syncTicketFromCard($moved, $actor);
+
+        return $moved;
     }
 
     protected function targetStageCards(KbStage $stage, int $excludeCardId): Collection
@@ -678,7 +688,7 @@ class KbCardService
 
     protected function transitionStatus(KbCard $card, string $actor, int $version, string $status, string $action): KbCard
     {
-        return DB::connection('sqlsrv_kanban')->transaction(function () use ($card, $actor, $version, $status, $action) {
+        $result = DB::connection('sqlsrv_kanban')->transaction(function () use ($card, $actor, $version, $status, $action) {
             $current = $this->lockedCard($card, $version);
 
             if ($current->kbc_status !== 'active') {
@@ -714,6 +724,11 @@ class KbCardService
 
             return KbCard::findOrFail($current->id)->load(['stage', 'labels']);
         });
+
+        app(\App\Services\TICKETING\TicketCardSyncService::class)
+            ->syncTicketFromCard($result, $actor);
+
+        return $result;
     }
 
     protected function lockedCard(KbCard $card, int $version): KbCard

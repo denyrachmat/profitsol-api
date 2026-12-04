@@ -18,10 +18,12 @@ class BOMSyncToPSI extends Mailable
      */
     public $data;
     public $failed;
-    public function __construct($data, $failed = [])
+    public $retries;
+    public function __construct($data, $failed = [], $retries = [])
     {
         $this->data = $data;
         $this->failed = $failed;
+        $this->retries = $retries;
     }
 
     /**
@@ -43,7 +45,7 @@ class BOMSyncToPSI extends Mailable
     {
         return new Content(
             view: 'STXI.PC.bomSyncPSI',
-            with: ['data' => $this->data, 'failed' => $this->failed]
+            with: ['data' => $this->data, 'failed' => $this->failed, 'retries' => $this->retries]
         );
     }
 

@@ -72,12 +72,50 @@ class KbNotificationService
         return count($recipients);
     }
 
+    public function notifyDue(
+        KbCard $card,
+        string $actor,
+        string $recipient,
+        bool $overdue,
+        string $dedupeKey
+    ): bool {
+        $recipient = trim($recipient);
+
+        if ($recipient === '') {
+            return false;
+        }
+
+        $dueText = $card->kbc_due_date?->toDateTimeString() ?? '-';
+        $subject = $overdue
+            ? 'Promasys: Card overdue - ' . $card->kbc_code
+            : 'Promasys: Card due soon - ' . $card->kbc_code;
+        $state = $overdue
+            ? 'This card is overdue (due ' . $dueText . ').'
+            : 'This card is due on ' . $dueText . '.';
+        $content = $card->kbc_code . ' - ' . $card->kbc_title . "\n" . $state;
+        $link = $this->cardLink($card);
+
+        $this->store->create(
+            $this->payload($actor, $recipient, $subject, $content, $link, $dedupeKey)
+        );
+        $this->mailer->send(
+            $recipient,
+            $subject,
+            $content,
+            $link,
+            $dedupeKey
+        );
+
+        return true;
+    }
+
     protected function payload(
         string $actor,
         string $recipient,
         string $subject,
         string $content,
-        string $link
+        string $link,
+        ?string $hashKey = null
     ): array {
         return [
             'p_u_username' => $actor,
@@ -85,7 +123,7 @@ class KbNotificationService
             'pnm_title' => $subject,
             'pnm_content' => $content,
             'pnm_action_url' => $link,
-            'pnm_hash_id_location' => null,
+            'pnm_hash_id_location' => $hashKey,
             'pnm_start_date' => now(),
             'pnm_end_date' => null,
             'pnm_notif_loc' => 'portal',

@@ -77,6 +77,105 @@ class FormSubmissionItemProcessorTest extends TestCase
         $this->assertSame($item['idempotency_key'], $result['request']['idempotency_key']);
     }
 
+    public function test_ticketing_action_builds_ticket_payload(): void
+    {
+        $answers = [
+            '911001' => 'Laptop cannot connect to VPN',
+            '911002' => 'high',
+        ];
+
+        $plan = $this->dispatcher->plan([
+            'submitMode' => 'queue',
+            'submitActions' => [[
+                'action_key' => 'ticketing:create',
+                'type' => 'ticketing',
+                'enabled' => true,
+                'source_field' => '911001',
+                'execution' => 'queue',
+                'iteration' => 'whole',
+                'config' => [
+                    'params' => [
+                        ['param_name' => 'tktt_subject', 'param_type' => 'text', 'form_id' => '911001'],
+                        ['param_name' => 'tktt_description', 'param_type' => 'text', 'form_id' => null, 'default_value' => 'Please help'],
+                        ['param_name' => 'tktt_priority', 'param_type' => 'text', 'form_id' => '911002'],
+                        ['param_name' => 'tktt_category', 'param_type' => 'text', 'form_id' => null, 'default_value' => 'access'],
+                    ],
+                ],
+            ]],
+        ], $this->context($answers));
+
+        $item = $plan['items'][0];
+        $result = $this->processor->process($plan['actions'][0], $item, ['answers' => $answers]);
+
+        $this->assertSame('planned', $result['status']);
+        $this->assertSame('ticketing', $result['request']['type']);
+        $this->assertSame('Laptop cannot connect to VPN', $result['request']['payload']['tktt_subject']);
+        $this->assertSame('Please help', $result['request']['payload']['tktt_description']);
+        $this->assertSame('high', $result['request']['payload']['tktt_priority']);
+        $this->assertSame('access', $result['request']['payload']['tktt_category']);
+        $this->assertSame('cms', $result['request']['payload']['tktt_channel']);
+        $this->assertSame($item['idempotency_key'], $result['request']['payload']['tktt_source_ref']);
+    }
+
+    public function test_ticketing_action_maps_category_and_priority_values(): void
+    {
+        $answers = [
+            '911001' => 'VPN issue',
+            '911002' => 'Hardware',
+            '911003' => 'Urgent',
+        ];
+
+        $plan = $this->dispatcher->plan([
+            'submitMode' => 'queue',
+            'submitActions' => [[
+                'action_key' => 'ticketing:create',
+                'type' => 'ticketing',
+                'enabled' => true,
+                'source_field' => '911001',
+                'execution' => 'queue',
+                'iteration' => 'whole',
+                'config' => [
+                    'params' => [
+                        ['param_name' => 'tktt_subject', 'param_type' => 'text', 'form_id' => '911001'],
+                        ['param_name' => 'tktt_category', 'param_type' => 'text', 'form_id' => '911002'],
+                        ['param_name' => 'tktt_priority', 'param_type' => 'text', 'form_id' => '911003'],
+                    ],
+                    'value_maps' => [
+                        'tktt_category' => ['Hardware' => 'hardware'],
+                        'tktt_priority' => ['urgent' => 'critical'],
+                    ],
+                ],
+            ]],
+        ], $this->context($answers));
+
+        $item = $plan['items'][0];
+        $result = $this->processor->process($plan['actions'][0], $item, ['answers' => $answers]);
+
+        $this->assertSame('planned', $result['status']);
+        $this->assertSame('hardware', $result['request']['payload']['tktt_category']);
+        $this->assertSame('critical', $result['request']['payload']['tktt_priority']);
+    }
+
+    public function test_download_flag_is_propagated_to_request(): void
+    {
+        $answers = ['911001' => ['FILE-A'], '911002' => 'EMP-001'];
+        $action = $this->action([
+            'config' => [
+                'isDownload' => true,
+            ],
+        ]);
+
+        $plan = $this->dispatcher->plan([
+            'submitMode' => 'queue',
+            'submitActions' => [$action],
+        ], $this->context($answers));
+
+        $result = $this->processor->process($plan['actions'][0], $plan['items'][0], ['answers' => $answers]);
+
+        $this->assertSame('planned', $result['status']);
+        $this->assertTrue($result['request']['isDownload']);
+    }
+
     public function test_whole_item_resolves_whole_value(): void
     {
         $answers = ['911001' => ['FILE-A', 'FILE-B', 'FILE-C'], '911002' => 'EMP-001'];

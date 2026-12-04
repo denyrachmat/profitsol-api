@@ -64,6 +64,7 @@
                     <th class="tg-0pky">Model Desc</th>
                     <th class="tg-0pky">Part Code</th>
                     <th class="tg-0pky">Revision</th>
+                    <th class="tg-0pky">Attempts</th>
                     <th class="tg-0pky">Error</th>
                 </tr>
             </thead>
@@ -75,6 +76,40 @@
                         <td class="tg-btxf">{{$value['model_desc'] ?? ''}}</td>
                         <td class="tg-btxf">{{$value['part_code'] ?? ''}}</td>
                         <td class="tg-btxf">{{$value['revision'] ?? ''}}</td>
+                        <td class="tg-btxf">{{$value['attempts'] ?? ''}}</td>
+                        <td class="tg-btxf">{{$value['message'] ?? ''}}</td>
+                    </tr>
+                @endforeach
+            </tbody>
+        </table>
+
+        <br>
+    @endif
+
+    @if (!empty($retries))
+        <p style="color: #1b5e20;"><b>These items failed at first but succeeded after re-submit:</b></p>
+
+        <table class="tg">
+            <thead>
+                <tr>
+                    <th class="tg-0pky">No</th>
+                    <th class="tg-0pky">Model Code</th>
+                    <th class="tg-0pky">Model Desc</th>
+                    <th class="tg-0pky">Part Code</th>
+                    <th class="tg-0pky">Revision</th>
+                    <th class="tg-0pky">Attempts</th>
+                    <th class="tg-0pky">Result</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach ($retries as $key => $value)
+                    <tr>
+                        <td class="tg-btxf">{{$key + 1}}</td>
+                        <td class="tg-btxf">{{$value['model_code'] ?? ''}}</td>
+                        <td class="tg-btxf">{{$value['model_desc'] ?? ''}}</td>
+                        <td class="tg-btxf">{{$value['part_code'] ?? ''}}</td>
+                        <td class="tg-btxf">{{$value['revision'] ?? ''}}</td>
+                        <td class="tg-btxf">{{$value['attempts'] ?? ''}}</td>
                         <td class="tg-btxf">{{$value['message'] ?? ''}}</td>
                     </tr>
                 @endforeach

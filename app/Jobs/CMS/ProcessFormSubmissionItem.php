@@ -6,6 +6,8 @@ use App\Models\CMS\FormSubmission;
 use App\Models\CMS\FormSubmissionItem;
 use App\Services\CMS\FormSubmissionItemClaimer;
 use App\Services\CMS\FormSubmissionItemProcessor;
+use App\Services\CMS\FormSubmissionArtifactDispatcher;
+use App\Services\CMS\FormSubmissionDownloadService;
 use App\Services\CMS\FormSubmissionItemState;
 use App\Services\CMS\FormSubmissionProgressService;
 use App\Support\CMS\SubmitConfigParser;
@@ -37,11 +39,11 @@ final class ProcessFormSubmissionItem implements ShouldQueue
 
     public array $backoff = [10, 30, 60, 120, 300];
 
-    public int $timeout = 120;
+    public int $timeout = 660;
 
     public bool $failOnTimeout = true;
 
-    public function __construct(public int $submissionItemId)
+    public function __construct(public int $submissionItemId, public bool $allowRetry = true)
     {
         $this->onQueue('cms_submissions');
     }
@@ -63,18 +65,24 @@ final class ProcessFormSubmissionItem implements ShouldQueue
 
         $context = $this->context($parent, $item);
         if (($context['status'] ?? '') !== 'ready') {
-            $this->finish($item, 'failed', null, (string) ($context['error'] ?? 'context_failed'), null);
+            $error = (string) ($context['error'] ?? 'context_failed');
+
+            // A missing action is often transient (form setup being saved, or a
+            // shared queue worker reading a stale/empty setup). Retry a few
+            // times before giving up so a valid submission isn't lost.
+            if ($error === 'action_not_found' && $this->retry($item, $error)) {
+                throw new \RuntimeException('action_not_found');
+            }
+
+            $this->finish($item, 'failed', null, $error, null);
             return;
         }
 
         $request = $context['request'];
-        if (($request['isDownload'] ?? false) === true) {
-            $this->finish($item, 'failed', null, 'download_not_supported_in_v1', null);
-            return;
-        }
 
         try {
-            $status = $this->send($request);
+            $result = $this->send($request, (string) $parent->username);
+            $status = (int) ($result['status_code'] ?? 0);
         } catch (ConnectException $e) {
             if ($this->retry($item, 'connect_error')) {
                 throw $e;
@@ -100,10 +108,18 @@ final class ProcessFormSubmissionItem implements ShouldQueue
         } catch (\InvalidArgumentException $e) {
             $this->finish($item, 'failed', null, 'invalid_request', null);
             return;
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            $this->finish($item, 'failed', null, 'HTTP ' . $e->getStatusCode(), null);
+            return;
         } catch (\Throwable $e) {
             if ($this->retry($item, 'unexpected_error')) {
                 throw $e;
             }
+            return;
+        }
+
+        if (!empty($result['invalid_download'])) {
+            $this->finish($item, 'failed', null, (string) ($result['download_error'] ?? 'invalid_download'), null);
             return;
         }
 
@@ -115,7 +131,26 @@ final class ProcessFormSubmissionItem implements ShouldQueue
         }
 
         if ($status >= 200 && $status < 300) {
-            $this->finish($item, 'success', null, null, json_encode(['status_code' => $status]));
+            $this->finish(
+                $item,
+                'success',
+                null,
+                null,
+                json_encode($result),
+                $result['ticket_number'] ?? null
+            );
+
+            if (($result['is_download'] ?? false) === true) {
+                try {
+                    app(FormSubmissionArtifactDispatcher::class)->maybeDispatch(
+                        (int) $item->submission_id,
+                        (string) $item->action_key
+                    );
+                } catch (\Throwable $e) {
+                    logger()->warning('CMS combine dispatch failed: ' . $e->getMessage());
+                }
+            }
+
             return;
         }
 
@@ -170,15 +205,75 @@ final class ProcessFormSubmissionItem implements ShouldQueue
             return ['status' => 'failed', 'error' => (string) ($result['error'] ?? 'processor_failed')];
         }
 
-        return ['status' => 'ready', 'request' => $result['request']];
+        $request = $result['request'];
+
+        if (($request['type'] ?? 'api') === 'ticketing') {
+            $priorItem = FormSubmissionItem::query()
+                ->where('submission_id', $parent->id)
+                ->where('action_key', $item->action_key)
+                ->where('item_index', $item->item_index)
+                ->where('id', '!=', $item->id)
+                ->whereNotNull('item_reference')
+                ->orderByDesc('id')
+                ->first();
+
+            if ($priorItem !== null) {
+                $linkedTicket = \App\Models\TICKETING\Ticket::query()
+                    ->where('tktt_number', $priorItem->item_reference)
+                    ->first();
+
+                if ($linkedTicket !== null) {
+                    $request['existing_ticket_id'] = (int) $linkedTicket->id;
+                }
+            }
+        }
+
+        return ['status' => 'ready', 'request' => $request];
     }
 
-    private function send(array $request): int
+    private function send(array $request, ?string $username = null): array
     {
+        if (($request['type'] ?? 'api') === 'ticketing') {
+            $ticketService = app(\App\Services\TICKETING\TicketService::class);
+            $existingTicketId = (int) ($request['existing_ticket_id'] ?? 0);
+
+            if ($existingTicketId > 0) {
+                $existing = \App\Models\TICKETING\Ticket::find($existingTicketId);
+
+                if ($existing !== null) {
+                    $ticket = $ticketService->updateFromCms(
+                        $existing,
+                        (string) $username,
+                        (array) ($request['payload'] ?? [])
+                    );
+
+                    return [
+                        'status_code' => 200,
+                        'ticket_id' => (int) $ticket->id,
+                        'ticket_number' => $ticket->tktt_number,
+                        'updated' => true,
+                    ];
+                }
+            }
+
+            $ticket = $ticketService->create(
+                (string) $username,
+                (array) ($request['payload'] ?? [])
+            );
+
+            return [
+                'status_code' => 200,
+                'ticket_id' => (int) $ticket->id,
+                'ticket_number' => $ticket->tktt_number,
+                'updated' => false,
+            ];
+        }
+
         $method = strtoupper((string) ($request['method'] ?? 'POST'));
         $url = (string) ($request['apiUrl'] ?? '');
         $params = is_array($request['params'] ?? null) ? $request['params'] : [];
         $headers = is_array($request['headers'] ?? null) ? $request['headers'] : [];
+        $isDownload = (bool) ($request['isDownload'] ?? false);
 
         if ($url === '') {
             throw new \InvalidArgumentException('missing api url');
@@ -188,24 +283,85 @@ final class ProcessFormSubmissionItem implements ShouldQueue
             $headers['Idempotency-Key'] = (string) $request['idempotency_key'];
         }
 
+        $headers['Accept'] = $headers['Accept'] ?? 'application/json';
+
+        if ($username !== null && $username !== '' && !isset($headers['username'])) {
+            $headers['username'] = $username;
+        }
+
         $options = [
             'headers' => $headers,
-            'timeout' => 60,
-            'connect_timeout' => 15,
+            'timeout' => 620,
+            'connect_timeout' => 30,
             'http_errors' => false,
+            'allow_redirects' => !$isDownload,
         ];
+
+        $download = null;
+        $downloadService = null;
+
+        if ($isDownload) {
+            $downloadService = new FormSubmissionDownloadService();
+            $download = $downloadService->prepare($this->submissionItemId);
+            $options['sink'] = $download['path'];
+        }
 
         if ($method === 'GET') {
             $options['query'] = $params;
+        } elseif ($isDownload) {
+            $options['json'] = $params;
         } else {
             $options['form_params'] = $params;
         }
 
-        return (new Client())->request($method, $url, $options)->getStatusCode();
+        try {
+            $response = (new Client())->request($method, $url, $options);
+        } catch (\Throwable $e) {
+            if ($downloadService !== null && $download !== null) {
+                $downloadService->discard($download);
+            }
+
+            throw $e;
+        }
+
+        $status = $response->getStatusCode();
+
+        if (!$isDownload) {
+            return ['status_code' => $status];
+        }
+
+        if ($status < 200 || $status >= 300) {
+            $downloadService->discard($download);
+
+            return ['status_code' => $status];
+        }
+
+        $contentType = strtolower($response->getHeaderLine('Content-Type'));
+
+        if (strpos($contentType, 'text/html') !== false) {
+            $downloadService->discard($download);
+
+            return [
+                'status_code' => $status,
+                'is_download' => true,
+                'invalid_download' => true,
+                'download_error' => 'html_response',
+            ];
+        }
+
+        return array_merge(
+            ['status_code' => $status, 'is_download' => true],
+            $downloadService->finalize($download, $response)
+        );
     }
 
     private function retry(FormSubmissionItem $item, string $error): bool
     {
+        if (!$this->allowRetry) {
+            $this->finish($item, 'failed', null, $error, null);
+            return false;
+        }
+
         $state = new FormSubmissionItemState();
 
         if (!$state->shouldRetry((int) $item->attempts, (int) $this->tries, true)) {
@@ -218,9 +374,15 @@ final class ProcessFormSubmissionItem implements ShouldQueue
         return true;
     }
 
-    private function finish(FormSubmissionItem $item, string $status, ?int $delay, ?string $error, ?string $result): void
-    {
-        $parent = DB::connection('sqlsrv_cms')->transaction(function () use ($item, $status, $delay, $error, $result) {
+    private function finish(
+        FormSubmissionItem $item,
+        string $status,
+        ?int $delay,
+        ?string $error,
+        ?string $result,
+        ?string $reference = null
+    ): void {
+        $parent = DB::connection('sqlsrv_cms')->transaction(function () use ($item, $status, $delay, $error, $result, $reference) {
             $attributes = [
                 'status' => $status,
                 'locked_at' => null,
@@ -236,6 +398,10 @@ final class ProcessFormSubmissionItem implements ShouldQueue
                 $attributes['available_at'] = null;
                 $attributes['result'] = $result;
                 $attributes['last_error'] = null;
+
+                if ($reference !== null && $reference !== '') {
+                    $attributes['item_reference'] = $reference;
+                }
             } else {
                 $attributes['completed_at'] = now();
                 $attributes['available_at'] = null;

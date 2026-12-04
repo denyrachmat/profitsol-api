@@ -1,0 +1,340 @@
+-- ROLLBACK SCRIPT: restores the original Z_STXI_GET_CPO_DLV_STXI_ITEC definition
+-- Run in SSMS on 192.168.100.10 / VMI_TYO
+ALTER PROCEDURE dbo.Z_STXI_GET_CPO_DLV_STXI_ITEC
+	@model [varchar](max) = NULL,
+	@date_start [DATE] = '1970-01-01',
+	@date_to [DATE] = GETDATE,
+	@opt [BIT] = 1
+AS 
+SET NOCOUNT ON
+BEGIN
+	DECLARE @dataSL3ORD AS TABLE (
+		SSO1_BSGRP  CHAR(100),
+		MBSG_DESC  CHAR(100),
+		SSO1_CUSCD  CHAR(100),
+		SSO1_CURCD  CHAR(100),
+		MCUS_CUSNM  CHAR(100),
+		SSO1_ORDNO  CHAR(100),
+		SSO1_ISUDT  DATETIME,
+		SSO1_LINE  INT,
+		SSO1_MDLCD  CHAR(100),
+		SSO1_BOMRV  DECIMAL(15,6),
+		MITM_ITMD1  CHAR(100),
+		SSO1_CPONO  CHAR(100),
+		SSO1_DELNO  CHAR(100),
+		SSO1_DELCD  CHAR(100),
+		SSO1_DELDT  DATETIME,
+		SSO1_SLPRC  DECIMAL(16,6),
+		SSO1_ORDQT  DECIMAL(16,6),
+		SSO1_SALAM  DECIMAL(16,6),
+		SSO1_DELQT  DECIMAL(16,6),
+		SSO1_IPOMDL  CHAR(100),
+		SSO1_ORDTY  CHAR(100),
+		SSO1_COMFG  CHAR(100),
+		SSO1_INDENT  CHAR(100)
+	)
+--	PRINT('MASUK 1')
+	INSERT INTO @dataSL3ORD
+	EXEC SL3ORD 'SME3XIZTYO', '', 'z', '', 'zzzzzzzzzz', '', 'zzzzzzzzzz', '', '20900101', '', 'zzzzzzzzzz', 'C', 'O', 'A';
+
+	DECLARE @dataIR8LED AS TABLE (
+		BSGRP CHAR(100),
+		LOCCD CHAR(100),
+		CUSCD CHAR(100),
+		CURCD CHAR(100),
+		OWNER CHAR(100),
+		ITMCD CHAR(100),
+		BOMRV DECIMAL(15,6),
+		IOFLG CHAR(100),
+		ISUDT DATETIME,
+		DOCNO CHAR(100),
+		DOCCD CHAR(100),
+		OPENING DECIMAL(16,6),
+		PRICE DECIMAL(16,6),
+		TRNQT DECIMAL(16,6),
+		CLOSING DECIMAL(16,6),
+		CUSTOMER CHAR(100),
+		LEDGER_TYPE CHAR(100),
+		MBSG_DESC CHAR(100),
+		MWHS_WHSNM CHAR(100),
+		MCUS_CUSNM CHAR(100),
+		MITM_ITMD1 CHAR(100),
+		MITM_ROHSALL CHAR(100)
+	)
+	INSERT INTO @dataIR8LED
+	EXEC IR8LED 'SME3XIZTYO', 'TYD261R', 'USD', 'ASGL FG', '', 'z', @date_start, @date_to
+	
+	INSERT INTO @dataIR8LED
+	EXEC IR8LED 'SME3XIZTYO', 'TYD261R', 'USD', 'DMISL', '', 'z', @date_start, @date_to
+	
+	PRINT('MASUK 2')
+	IF(@opt = 1)
+	BEGIN 
+		WITH data_begin AS (
+			SELECT 
+				st.SSO2_MDLCD,
+				st.SSO2_DELNO,
+				st.SSO2_ISUDT,
+				st.SSO2_DELDT,
+				SUM(st.SSO2_ORDQT) as QTY,
+				COALESCE(ft.FTRN_TRNQT, 0) AS FTRN_QTY_REAL,
+				CASE WHEN CONCAT(MONTH(SSO2_ISUDT), YEAR(SSO2_ISUDT)) <> CONCAT(MONTH(SSO2_DELDT), YEAR(SSO2_DELDT))
+					THEN SUM(st.SSO2_ORDQT) - COALESCE(ft.FTRN_TRNQT, 0)
+					ELSE CASE WHEN CONCAT(MONTH(SSO2_DELDT), YEAR(SSO2_DELDT)) <> CONCAT(M_LUPDATE, Y_LUPDATE)
+						THEN 0
+						ELSE COALESCE(ft.FTRN_TRNQT, 0) 
+					END
+				END as FTRN_QTY,
+				SUM(st.SSO2_ORDQT) - COALESCE(ft.FTRN_TRNQT, 0) AS TOTAL
+			FROM SSO2_TBL st
+			LEFT JOIN (
+				select
+					ft.FTRN_ITMCD,
+					ft.FTRN_REFNO2,
+					MONTH(ft.FTRN_LUPDT) AS M_LUPDATE,
+					YEAR(ft.FTRN_LUPDT) AS Y_LUPDATE,
+					SUM(ft.FTRN_TRNQT) AS FTRN_TRNQT
+				from FTRN_TBL ft
+				GROUP BY
+					ft.FTRN_ITMCD,
+					ft.FTRN_REFNO2,
+					MONTH(ft.FTRN_LUPDT),
+					YEAR(ft.FTRN_LUPDT)
+--				UNION ALL 
+--				select
+--					ft.ITRN_ITMCD AS FTRN_ITMCD,
+--					ft.ITRN_REFNO2 AS FTRN_REFNO2,
+--					MONTH(ft.ITRN_LUPDT) AS M_LUPDATE,
+--					YEAR(ft.ITRN_LUPDT) AS Y_LUPDATE,
+--					SUM(ft.ITRN_TRNQT) AS FTRN_TRNQT
+--				from ITRN_TBL ft
+--				GROUP BY
+--					ft.ITRN_ITMCD,
+--					ft.ITRN_REFNO2,
+--					MONTH(ft.ITRN_LUPDT),
+--					YEAR(ft.ITRN_LUPDT)
+			) ft ON ft.FTRN_ITMCD = st.SSO2_MDLCD
+				AND ft.FTRN_REFNO2 = st.SSO2_DELNO
+--				AND (ft.M_LUPDATE = MONTH(st.SSO2_DELDT) AND ft.Y_LUPDATE = YEAR(st.SSO2_DELDT))
+				AND CONCAT(MONTH(SSO2_ISUDT), YEAR(SSO2_ISUDT)) = CONCAT(M_LUPDATE, Y_LUPDATE)
+			WHERE st.SSO2_CPOTYPE = 'CPO'
+			GROUP BY
+				st.SSO2_MDLCD,
+				st.SSO2_ISUDT,
+				st.SSO2_DELDT,
+				st.SSO2_DELNO,
+				ft.FTRN_TRNQT,
+				ft.M_LUPDATE,
+				ft.Y_LUPDATE
+		),
+		data_out AS (
+			SELECT 
+				FTRN_ITMCD as MITM_MODELCD,
+				FTRN_ISUDT as DEL_DATE,
+				COALESCE(sum(IO_QTY), 0) AS DEL_QTY,
+				COALESCE(sum(FTRN_TRNQT), 0) AS FTRN_QTY,
+				CASE WHEN COALESCE(sum(IO_QTY), 0) > 0
+					THEN COALESCE(sum(IO_QTY), 0)
+					ELSE 0
+				END AS QTY
+			FROM (
+					SELECT 
+						FTRN_ITMCD,
+						FTRN_ISUDT,
+						SUM(FTRN_TRNQT) AS FTRN_TRNQT
+					FROM FTRN_TBL
+					WHERE FTRN_DOCCD = 'SHP'
+					GROUP BY
+						FTRN_ITMCD,
+						FTRN_ISUDT
+--					UNION ALL 
+--					SELECT 
+--						ITRN_ITMCD AS FTRN_ITMCD,
+--						ITRN_ISUDT AS FTRN_ISUDT,
+--						SUM(ITRN_TRNQT) AS FTRN_TRNQT
+--					FROM ITRN_TBL
+--					WHERE ITRN_DOCCD = 'SHP'
+--					GROUP BY
+--						ITRN_ITMCD,
+--						ITRN_ISUDT
+				) ft
+			LEFT OUTER JOIN (
+					SELECT
+						MITM_MODELCD,
+						DEL_DATE,
+						COALESCE(sum(IO_QTY * -1), 0) as IO_QTY
+					FROM [STXIINTSYS].[EMS2].[dbo].[DLV_REQ_SMT_TYO]
+					WHERE IO_REMARK IN ('TO_ITEC', 'TO_ITEC_STOCKDLV')
+					AND deleted_at is null
+					GROUP BY
+						MITM_MODELCD,
+						DEL_DATE
+				) drst 
+					ON drst.MITM_MODELCD = ft.FTRN_ITMCD
+					AND drst.DEL_DATE = ft.FTRN_ISUDT
+			GROUP BY
+				FTRN_ITMCD,
+				FTRN_ISUDT
+		),
+		data_inc AS (
+			SELECT 
+				FTRN_ITMCD as MITM_MODELCD,
+				FTRN_ISUDT as DEL_DATE,
+				COALESCE(sum(IO_QTY), 0) AS DEL_QTY,
+				COALESCE(sum(FTRN_TRNQT), 0) AS FTRN_QTY,
+				CASE WHEN COALESCE(sum(FTRN_TRNQT), 0) > 0
+					THEN COALESCE(sum(FTRN_TRNQT), 0)
+					ELSE COALESCE(sum(IO_QTY), 0)
+				END AS QTY
+			FROM (
+					SELECT
+						MITM_MODELCD,
+						DEL_DATE,
+						COALESCE(sum(IO_QTY), 0) as IO_QTY
+					FROM [STXIINTSYS].[EMS2].[dbo].[DLV_REQ_SMT_TYO]
+					WHERE IO_REMARK = 'FROM_SMT'
+					AND deleted_at is null
+					GROUP BY
+						MITM_MODELCD,
+						DEL_DATE
+				) drst 
+			LEFT OUTER JOIN (
+					SELECT 
+						FTRN_ITMCD,
+						FTRN_ISUDT,
+						SUM(FTRN_TRNQT) AS FTRN_TRNQT
+					FROM FTRN_TBL
+					WHERE FTRN_DOCCD = 'GRN'
+					AND FTRN_LOCCD IN ('ASGL FG')
+					GROUP BY
+						FTRN_ITMCD,
+						FTRN_ISUDT
+--					UNION ALL 
+--					SELECT 
+--						ITRN_ITMCD AS FTRN_ITMCD,
+--						ITRN_ISUDT AS FTRN_ISUDT,
+--						SUM(ITRN_TRNQT) AS FTRN_TRNQT
+--					FROM ITRN_TBL
+--					WHERE ITRN_DOCCD = 'GRN'
+--					AND ITRN_LOCCD IN ('DMISL')
+--					GROUP BY
+--						ITRN_ITMCD,
+--						ITRN_ISUDT
+				) ft
+					ON drst.MITM_MODELCD = ft.FTRN_ITMCD
+					AND drst.DEL_DATE = ft.FTRN_ISUDT
+			GROUP BY
+				FTRN_ITMCD,
+				FTRN_ISUDT
+		),
+		get_open_bal AS (
+			SELECT * FROM @dataIR8LED WHERE OPENING > 0
+		)
+		SELECT 
+			mt.MITM_ITMCD,
+			mt.MITM_ITMD1,
+			(
+				SELECT COALESCE(SUM(st.TOTAL), 0) FROM data_begin st	
+					WHERE MONTH(st.SSO2_ISUDT) = MONTH(DATEADD(MONTH, -1, @date_start)) AND YEAR(st.SSO2_ISUDT) = YEAR(DATEADD(MONTH, -1, @date_start)) AND (st.SSO2_MDLCD = mt.MITM_ITMCD)
+			) AS CLOSING_CPO_BEF,
+			(
+				SELECT COALESCE(SUM(sl3.SSO1_ORDQT), 0)
+				FROM @dataSL3ORD sl3 
+				WHERE sl3.SSO1_MDLCD = mt.MITM_ITMCD
+				AND sl3.SSO1_ISUDT BETWEEN CONCAT(YEAR(@date_start), '-',MONTH(@date_start), '-01') AND @date_to
+				AND CONCAT(YEAR(SSO1_DELDT), '-',MONTH(SSO1_DELDT)) = CONCAT(YEAR(@date_to), '-',MONTH(@date_to))
+--				AND sl3.SSO1_COMFG = 1
+			) AS INC_CPO,
+			(
+				SELECT COALESCE(SUM(drstOUT.QTY), 0)
+				FROM data_out drstOUT
+				WHERE drstOUT.MITM_MODELCD = mt.MITM_ITMCD
+				AND drstOUT.DEL_DATE BETWEEN CONCAT(YEAR(@date_to), '-',MONTH(@date_to), '-01') AND @date_to
+			) AS OUT_DLV,
+			(
+				(
+					SELECT COALESCE(SUM(st.TOTAL), 0) FROM data_begin st	
+						WHERE MONTH(st.SSO2_ISUDT) = MONTH(DATEADD(MONTH, -1, @date_start)) AND YEAR(st.SSO2_ISUDT) = YEAR(DATEADD(MONTH, -1, @date_start)) AND (st.SSO2_MDLCD = mt.MITM_ITMCD)
+				) + 
+				(
+					SELECT COALESCE(SUM(sl3.SSO1_ORDQT), 0)
+					FROM @dataSL3ORD sl3 
+					WHERE sl3.SSO1_MDLCD = mt.MITM_ITMCD
+					AND sl3.SSO1_ISUDT BETWEEN CONCAT(YEAR(@date_to), '-',MONTH(@date_to), '-01') AND @date_to
+					AND CONCAT(YEAR(SSO1_DELDT), '-',MONTH(SSO1_DELDT)) = CONCAT(YEAR(@date_to), '-',MONTH(@date_to))
+				)
+			) - (
+				SELECT COALESCE(SUM(QTY), 0)
+				FROM data_out drst
+				WHERE drst.MITM_MODELCD = mt.MITM_ITMCD
+				AND drst.DEL_DATE BETWEEN CONCAT(YEAR(@date_to), '-',MONTH(@date_to), '-01') AND @date_to
+			) AS BAL_CPO_STXI_ITEC,
+			COALESCE((
+				SELECT TOP 1 CASE WHEN po.PPO2_POQTY IS NULL THEN 0 ELSE po.PPO2_POQTY END FROM PPO2_TBL po
+				WHERE po.PPO2_ITMCD = mt.MITM_ITMCD
+				AND MONTH(po.PPO2_DELDT) <= MONTH(@date_to)
+				AND YEAR(po.PPO2_DELDT) = YEAR(@date_to)
+				ORDER BY 
+					po.PPO2_DELDT DESC
+			), 0) AS OPENING_PO,
+			(
+				SELECT COALESCE(SUM(QTY), 0)
+				FROM data_inc drst
+				WHERE drst.MITM_MODELCD = mt.MITM_ITMCD
+				AND drst.DEL_DATE BETWEEN CONCAT(YEAR(@date_to), '-',MONTH(@date_to), '-01') AND @date_to
+			) AS INC_FROM_SMT,
+			COALESCE((
+				SELECT TOP 1 CASE WHEN po.PPO2_POQTY IS NULL THEN 0 ELSE po.PPO2_POQTY END FROM PPO2_TBL po
+				WHERE po.PPO2_ITMCD = mt.MITM_ITMCD
+				AND MONTH(po.PPO2_DELDT) <= MONTH(@date_to)
+				AND YEAR(po.PPO2_DELDT) = YEAR(@date_to)
+				ORDER BY 
+					po.PPO2_DELDT DESC
+			), 0) -
+			(
+				SELECT COALESCE(SUM(QTY), 0)
+				FROM data_inc drst
+				WHERE drst.MITM_MODELCD = mt.MITM_ITMCD
+				AND drst.DEL_DATE BETWEEN CONCAT(YEAR(@date_to), '-',MONTH(@date_to), '-01') AND @date_to
+			)  AS BAL_PO_STXI_SMT,
+			COALESCE((
+				(
+					SELECT COALESCE(SUM(QTY), 0)
+					FROM data_inc drst
+					WHERE drst.MITM_MODELCD = mt.MITM_ITMCD
+					AND drst.DEL_DATE BETWEEN CONCAT(YEAR(@date_start), '-',MONTH(@date_start), '-01') AND @date_to
+				) - 
+				(
+					SELECT COALESCE(SUM(QTY), 0)
+					FROM data_out drst
+					WHERE drst.MITM_MODELCD = mt.MITM_ITMCD
+					AND drst.DEL_DATE BETWEEN CONCAT(YEAR(@date_start), '-',MONTH(@date_start), '-01') AND @date_to
+				)
+			), 0) 
+			+
+			CASE WHEN COALESCE((
+				SELECT top 1 opening FROM get_open_bal
+				WHERE ITMCD = mt.MITM_ITMCD
+			), 0) > 0
+				THEN COALESCE((
+						SELECT top 1 opening FROM get_open_bal
+						WHERE ITMCD = mt.MITM_ITMCD
+					), 0)
+				ELSE (SELECT
+						COALESCE(sum(IO_QTY), 0) as IO_QTY
+					FROM [STXIINTSYS].[EMS2].[dbo].[DLV_REQ_SMT_TYO]
+					WHERE deleted_at is null
+					AND MITM_MODELCD = mt.MITM_ITMCD
+					) 
+			END AS BAL_STOCK
+		FROM MITM_TBL mt
+		WHERE mt.MITM_MODEL IN (0, 1)
+		AND (@model IS NULL OR MITM_ITMCD IN (@model))
+		GROUP BY
+			mt.MITM_ITMCD,
+			mt.MITM_ITMD1
+		ORDER BY MITM_ITMCD
+	END
+END
+
+GO

@@ -54,6 +54,39 @@ trait ApprovalActionTraits
             ->with('apprvSet')
             ->first();
 
+        // Strict integration-source check (skip for generic/legacy approvals).
+        $sourceError = $this->enforceApprovalSource($request, $dataMaster);
+
+        if ($sourceError !== null) {
+            DB::rollBack();
+            return $sourceError;
+        }
+
+        // Snapshot source-tagged variables (Ticketing/CMS) into the approval
+        // data on the initial send only. Continuations reuse the stored data.
+        if (!$request->filled('token')) {
+            $schemas = array_merge(
+                is_array($dataMaster->apprvSet?->amssd_content_variables) ? $dataMaster->apprvSet->amssd_content_variables : [],
+                is_array($dataMaster->ams_content_variables) ? $dataMaster->ams_content_variables : []
+            );
+
+            $hasSourceVars = collect($schemas)->contains(
+                fn ($v) => is_array($v) && !empty($v['source'])
+            );
+
+            if ($hasSourceVars) {
+                $raw = $request->input('data');
+                $decoded = is_string($raw) ? json_decode($raw, true) : $raw;
+
+                if (is_array($decoded)) {
+                    $enriched = app(\App\Services\AMS\ApprovalDataSourceResolver::class)
+                        ->resolve($dataMaster, $decoded, $schemas, $request);
+
+                    $request->merge(['data' => $enriched]);
+                }
+            }
+        }
+
         // Check if quota more than 0 then using quota
         if ($dataMaster->apprvSet->amssd_quotkn > 0) {
             $getToken = ApprovalTokenDetail::where('amsm_id', $request->amsm_id);
@@ -292,6 +325,22 @@ trait ApprovalActionTraits
             $useTokenCreate = ApprovalTokenDetail::where('amstd_token', $useToken)->first();
 
             if ($nextStat === 'reject') {
+                if ($request->has('onDone') && count($request->onDone) > 0) {
+                    $this->apiPointData(
+                        $request->onDone['url'],
+                        $request->onDone['methods'],
+                        $request->onDone['params'] ?? [],
+                        $request->onDone['headers'] ?? [],
+                        [
+                            'approval' => [
+                                'status' => 'reject',
+                                'username' => $request->username,
+                                'remarks' => $request->remarks,
+                            ],
+                        ]
+                    );
+                }
+
                 ApprovalHistDetail::where('amstd_token', $useToken)->delete();
                 break;
             }
@@ -513,6 +562,43 @@ trait ApprovalActionTraits
         return $this->handleError('Token not found !! please check again !!');
     }
 
+    /**
+     * Enforce the approval's declared integration source.
+     *
+     * `generic` (or unset) is permissive for legacy approvals. A specific
+     * source (cms/ticketing/hs_upload/external) only accepts matching callers.
+     * Continuations (with token) without a source are allowed so in-flight
+     * approvals created before a source was set keep working.
+     */
+    protected function enforceApprovalSource($request, $dataMaster)
+    {
+        // Effective source = explicit override, else auto-detected from usage.
+        $effective = app(\App\Services\AMS\ApprovalUsageService::class)->effectiveSource($dataMaster);
+
+        if ($effective === '' || $effective === 'generic') {
+            return null;
+        }
+
+        $incoming = strtolower(trim((string) $request->input('source', '')));
+
+        if ($request->filled('token') && $incoming === '') {
+            return null;
+        }
+
+        if ($incoming !== $effective) {
+            return $this->handleError(
+                'This approval is restricted to the "' . $effective . '" integration only.',
+                [
+                    'declared_source' => $effective,
+                    'received_source' => $incoming !== '' ? $incoming : null,
+                ],
+                403
+            );
+        }
+
+        return null;
+    }
+
     public function sendingApproval($request, $dataMaster, $checkFirst, $checkLatest, $valueDet, $histToken, $useToken, $nextStat, $isLast = false)
     {
         $getSender = PortalUserDet::where('u_username', $request->username)->first();
@@ -533,7 +619,9 @@ trait ApprovalActionTraits
                 'data' => $getDataSent,
                 'onApproval' => $request->has('onApproval') ? $request->onApproval : [],
                 'onDone' => $request->has('onDone') ? $request->onDone : [],
-                'msgkey' => $request->has('msgkey') ? $request->msgkey : ''
+                'msgkey' => $request->has('msgkey') ? $request->msgkey : '',
+                'source' => $request->input('source'),
+                'source_ref' => $request->input('source_ref'),
             ])
         ]);
 
@@ -555,7 +643,9 @@ trait ApprovalActionTraits
                 'data' => $getDataSent,
                 'onApproval' => $request->has('onApproval') ? $request->onApproval : [],
                 'onDone' => $request->has('onDone') ? $request->onDone : [],
-                'msgkey' => $request->has('msgkey') ? $request->msgkey : ''
+                'msgkey' => $request->has('msgkey') ? $request->msgkey : '',
+                'source' => $request->input('source'),
+                'source_ref' => $request->input('source_ref'),
             ])
         ]);
 
@@ -719,7 +809,8 @@ trait ApprovalActionTraits
                 $request->subject ? ($request->subject . ' - ' . $cekKeyValue) : $dataMaster->ams_title,
                 $valueDet->amsmd_reqaprv,
                 $dataMaster->ams_content,
-                $useToken . '/' . $histToken
+                $useToken . '/' . $histToken,
+                is_array($getDataSent) ? $getDataSent : []
             );
 
             dispatch($queueSet)->onQueue('sendEmailQueue');
@@ -734,7 +825,9 @@ trait ApprovalActionTraits
                 $request->onDone['headers'] ?? [],
                 [
                     'approval' => [
-                        'status' => $nextStat,
+                        // On the final step $nextStat is 'sent' (it labels the
+                        // history row), so derive the actual result from stat.
+                        'status' => (int) $request->stat === 1 ? 'approve' : 'reject',
                         'username' => $request->username,
                         'remarks' => $request->remarks,
                     ]

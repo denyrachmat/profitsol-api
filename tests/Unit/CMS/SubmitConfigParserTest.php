@@ -36,6 +36,30 @@ class SubmitConfigParserTest extends TestCase
         ], $overrides);
     }
 
+    public function test_ticketing_action_is_supported_without_api_config(): void
+    {
+        $result = $this->parser->parse([
+            'submitMode' => 'queue',
+            'submitActions' => [[
+                'action_key' => 'ticketing:create',
+                'type' => 'ticketing',
+                'enabled' => true,
+                'source_field' => '911001',
+                'execution' => 'queue',
+                'iteration' => 'whole',
+                'config' => [
+                    'params' => [
+                        ['param_name' => 'tktt_subject', 'param_type' => 'text', 'form_id' => '911001'],
+                    ],
+                ],
+            ]],
+        ]);
+
+        $this->assertCount(1, $result['actions']);
+        $this->assertSame('ticketing', $result['actions'][0]['type']);
+        $this->assertSame([], $result['issues']);
+    }
+
     public function test_defaults_are_sync_and_legacy(): void
     {
         $result = $this->parser->parse([]);
@@ -354,5 +378,62 @@ class SubmitConfigParserTest extends TestCase
 
         $this->assertCount(2, $result['actions']);
         $this->assertTrue($result['has_queue_actions']);
+    }
+
+    public function test_combine_requires_download(): void
+    {
+        $action = $this->validAction([
+            'iteration' => 'each',
+            'config' => [
+                'isDownload' => false,
+                'combine' => true,
+            ],
+        ]);
+
+        $result = $this->parser->parse([
+            'submitMode' => 'queue',
+            'submitActions' => [$action],
+        ]);
+
+        $this->assertSame([], $result['actions']);
+        $this->assertContains('invalid_combine', array_column($result['issues'], 'code'));
+    }
+
+    public function test_combine_requires_each_iteration(): void
+    {
+        $action = $this->validAction([
+            'iteration' => 'whole',
+            'config' => [
+                'isDownload' => true,
+                'combine' => true,
+            ],
+        ]);
+
+        $result = $this->parser->parse([
+            'submitMode' => 'queue',
+            'submitActions' => [$action],
+        ]);
+
+        $this->assertSame([], $result['actions']);
+        $this->assertContains('invalid_combine', array_column($result['issues'], 'code'));
+    }
+
+    public function test_combine_is_preserved_for_download_each(): void
+    {
+        $action = $this->validAction([
+            'iteration' => 'each',
+            'config' => [
+                'isDownload' => true,
+                'combine' => true,
+            ],
+        ]);
+
+        $result = $this->parser->parse([
+            'submitMode' => 'queue',
+            'submitActions' => [$action],
+        ]);
+
+        $this->assertCount(1, $result['actions']);
+        $this->assertTrue($result['actions'][0]['config']['combine']);
     }
 }

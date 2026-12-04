@@ -92,7 +92,7 @@ class syncBOMToPSIQueue implements ShouldQueue
                     'SUB_PA_PERCENT' => $this->data['SUB PA%'],
                     'SUB1' => $this->data['SUB1'],
                     'SUB1_SPTNO' => $this->data['SUB1 SPTNO'],
-                    'SUB2' => '',
+                    'SUB2' => $this->data['SUB2'] ?? '',
                     'SUB2_SPTNO' => $this->data['SUB2 SPTNO'],
                     'IEI_TEN_NO' => trim($this->data['IEI TEN NO']) == '' ? 'N/A' : trim($this->data['IEI TEN NO']),
                     'SEC_TEN_NO' => $this->data['SEC TEN NO'],
@@ -142,7 +142,7 @@ class syncBOMToPSIQueue implements ShouldQueue
                 'SUB_PA_PERCENT' => $this->data['SUB PA%'],
                 'SUB1' => $this->data['SUB1'],
                 'SUB1_SPTNO' => $this->data['SUB1 SPTNO'],
-                'SUB2' => $this->data[''],
+                'SUB2' => $this->data['SUB2'] ?? '',
                 'SUB2_SPTNO' => $this->data['SUB2 SPTNO'],
                 'IEI_TEN_NO' => trim($this->data['IEI TEN NO']) == '' ? 'N/A' : trim($this->data['IEI TEN NO']),
                 'SEC_TEN_NO' => $this->data['SEC TEN NO'],
@@ -166,7 +166,43 @@ class syncBOMToPSIQueue implements ShouldQueue
             ]);
         }
 
+        if ($this->attempts() > 1) {
+            $this->recordRetrySuccess();
+        }
+
         $this->finishRun();
+    }
+
+    /**
+     * Record a part that failed on an earlier attempt but succeeded after a
+     * queue re-submit, so the run notification can list the re-submit result.
+     */
+    protected function recordRetrySuccess(): void
+    {
+        if (empty($this->runId)) {
+            return;
+        }
+
+        try {
+            DB::table('bom_sync_retry_results')->insert([
+                'batch_id' => $this->runId,
+                'model_code' => $this->data['MODEL CODE'] ?? null,
+                'model_desc' => $this->data['MODEL DESC'] ?? null,
+                'part_code' => $this->data['MAIN PART CODE'] ?? null,
+                'revision' => $this->data['REVISION'] ?? null,
+                'attempts' => $this->attempts(),
+                'message' => 'Succeeded on re-submit attempt ' . $this->attempts(),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        } catch (\Throwable $e) {
+            logger()->error('Failed to record BOM sync retry success', [
+                'run_id' => $this->runId,
+                'model_code' => $this->data['MODEL CODE'] ?? null,
+                'part_code' => $this->data['MAIN PART CODE'] ?? null,
+                'error' => $e->getMessage(),
+            ]);
+        }
     }
 
     /**
@@ -185,6 +221,7 @@ class syncBOMToPSIQueue implements ShouldQueue
                 'model_desc' => $this->data['MODEL DESC'] ?? null,
                 'part_code' => $this->data['MAIN PART CODE'] ?? null,
                 'revision' => $this->data['REVISION'] ?? null,
+                'attempts' => $this->attempts() ?: $this->tries,
                 'message' => Str::limit($exception->getMessage(), 1000),
                 'created_at' => now(),
                 'updated_at' => now(),
@@ -242,19 +279,63 @@ class syncBOMToPSIQueue implements ShouldQueue
             $prepFailed = json_decode($run->prep_failed ?? '[]', true) ?: [];
             $failed = array_merge($prepFailed, $failed);
 
+            $retries = DB::table('bom_sync_retry_results')
+                ->where('batch_id', $this->runId)
+                ->orderBy('id')
+                ->get()
+                ->map(function ($item) {
+                    return (array) $item;
+                })
+                ->all();
+
             syncBOMToPSINotifQueue::dispatch(
                 json_decode($run->payload ?? '[]', true) ?: [],
                 json_decode($run->mail_to ?? '[]', true) ?: [],
                 json_decode($run->mail_cc ?? '[]', true) ?: [],
-                $failed
+                $failed,
+                $retries
             )->onQueue('sendEmailQueue');
 
+            // Remember the source hash only when nothing ultimately failed, so
+            // the next identical run is skipped instead of re-syncing and
+            // resending the same email. Items recovered by re-submit still count
+            // as success; a failed run leaves the old hash so it is retried.
+            if (empty($failed) && !empty($run->payload_hash)) {
+                $this->markSyncSuccess((string) $run->payload_hash);
+            }
+
             DB::table('bom_sync_failed_items')->where('batch_id', $this->runId)->delete();
+            DB::table('bom_sync_retry_results')->where('batch_id', $this->runId)->delete();
             DB::table('bom_sync_runs')->where('id', $this->runId)->delete();
         } catch (\Throwable $e) {
             logger()->error('Failed to finalize BOM sync run', [
                 'run_id' => $this->runId,
                 'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    /**
+     * Persist the hash of the last fully successful sync so the controller can
+     * detect unchanged source data.
+     */
+    protected function markSyncSuccess(string $payloadHash): void
+    {
+        $updated = DB::table('bom_sync_state')
+            ->where('id', 'syncBOM')
+            ->update([
+                'last_hash' => $payloadHash,
+                'last_success_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+        if ($updated === 0) {
+            DB::table('bom_sync_state')->insert([
+                'id' => 'syncBOM',
+                'last_hash' => $payloadHash,
+                'last_success_at' => now(),
+                'created_at' => now(),
+                'updated_at' => now(),
             ]);
         }
     }

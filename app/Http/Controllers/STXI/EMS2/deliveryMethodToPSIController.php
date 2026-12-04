@@ -17,6 +17,8 @@ use App\Models\STXI\EMS2\DLVTYOWkRpt;
 use App\Models\STXI\EMS2\TYO_PO_MSTR;
 
 use App\Jobs\STXI\EMS2\DLVSMTTYOEmailQueue;
+use App\Jobs\STXI\EMS2\RecomputeDlvFifo;
+use Illuminate\Support\Facades\Log;
 use App\Exports\STXI\exportDeliveryHist;
 use App\Exports\STXI\ExportDODelivery;
 use App\Exports\STXI\ExportDOWeeklyReport;
@@ -199,7 +201,11 @@ class deliveryMethodToPSIController extends BaseController
             }
         }
 
-        if (!empty($item)) {
+        if (is_array($item)) {
+            if (!empty($item)) {
+                $data->whereIn('MITM_ITMCD', $item);
+            }
+        } elseif (!empty($item)) {
             $data->where('MITM_ITMCD', $item);
         }
 
@@ -447,8 +453,16 @@ class deliveryMethodToPSIController extends BaseController
     {
         ini_set('max_execution_time', '300');
         $hasil = [];
+        $start = microtime(true);
 
         DLVTYOHist::where('DEL_DATE', $req->date)->delete();
+
+        Log::info('DLVStore delete finished', [
+            'date' => $req->date,
+            'seconds' => round(microtime(true) - $start, 2),
+        ]);
+
+        $fifoModels = [];
         foreach ($req->data as $key => $value) {
             if (!empty($value['withBarcode'])) {
                 $hasil[] = DLVTYOHist::create([
@@ -458,12 +472,12 @@ class deliveryMethodToPSIController extends BaseController
                     'IPP_REMARK' => $value['ipp'],
                     'RANK_REMARK' => $value['rank'],
                     'DEL_DATE' => $req->date,
-                    'DRST_JOBNO' => $value['job'],
+                    'DRST_JOBNO' => $value['job'] ?? null,
                     'DRST_SPLITDOC' => empty($value['split_doc']) ? false : $value['split_doc'],
                     'DRST_SPLITDOCRMK' => $value['split_doc'] == true ? $value['split_doc_remark'] : ''
                 ]);
 
-                $this->fifoUpdateDLV($req->date, $value['model'], true, false);
+                $fifoModels[] = $value['model'];
             }
 
             if (!empty($value['delivery'])) {
@@ -474,7 +488,7 @@ class deliveryMethodToPSIController extends BaseController
                     'IPP_REMARK' => $value['ipp'],
                     'RANK_REMARK' => $value['rank'],
                     'DEL_DATE' => $req->date,
-                    'DRST_JOBNO' => $value['job'],
+                    'DRST_JOBNO' => $value['job'] ?? null,
                     'DRST_SPLITDOC' => empty($value['split_doc']) ? false : $value['split_doc'],
                     'DRST_SPLITDOCRMK' => $value['split_doc'] == true ? $value['split_doc_remark'] : ''
                 ]);
@@ -488,11 +502,28 @@ class deliveryMethodToPSIController extends BaseController
                     'IPP_REMARK' => $value['ipp'],
                     'RANK_REMARK' => $value['rank'],
                     'DEL_DATE' => $req->date,
-                    'DRST_JOBNO' => $value['job'],
+                    'DRST_JOBNO' => $value['job'] ?? null,
                     'DRST_SPLITDOC' => empty($value['split_doc']) ? false : $value['split_doc'],
                     'DRST_SPLITDOCRMK' => $value['split_doc'] == true ? $value['split_doc_remark'] : ''
                 ]);
             }
+        }
+
+        Log::info('DLVStore inserts finished', [
+            'date' => $req->date,
+            'rows' => count($hasil),
+            'seconds' => round(microtime(true) - $start, 2),
+        ]);
+
+        if (!empty($fifoModels)) {
+            $models = array_values(array_unique($fifoModels));
+            RecomputeDlvFifo::dispatch($req->date, $models);
+
+            Log::info('DLVStore FIFO dispatched', [
+                'date' => $req->date,
+                'models' => count($models),
+                'seconds' => round(microtime(true) - $start, 2),
+            ]);
         }
 
         return $this->handleResponse($hasil, 'History delivery added !');

@@ -608,7 +608,8 @@ class ReportController extends BaseController
 
         $getData = $this->showHistory(new Request([
             'filter' => $filter,
-            'pagination' => $request->pagination
+            'pagination' => $request->pagination,
+            'viewer' => (string) $request->header('username'),
         ]), $report->mrm_query);
 
         // // Decode the response content to access data

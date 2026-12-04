@@ -15,6 +15,7 @@ final class SubmitConfigParser
     public const ITERATION_EACH = 'each';
 
     public const TYPE_API = 'api';
+    public const TYPE_TICKETING = 'ticketing';
 
     private const MAX_ACTIONS_JSON_BYTES = 262144;
     private const MAX_ACTIONS = 200;
@@ -32,7 +33,7 @@ final class SubmitConfigParser
         if ($legacyConflict) {
             $issues[] = [
                 'code' => 'legacy_conflict',
-                'message' => 'submitActions cannot be combined with legacy isAPI, isApproval, or isNotif.',
+                'message' => 'submitActions cannot be combined with legacy isAPI or isNotif. Approval is allowed and gates the actions.',
             ];
         }
 
@@ -179,7 +180,7 @@ final class SubmitConfigParser
         }
 
         $type = strtolower(trim((string) ($raw['type'] ?? '')));
-        if ($type !== self::TYPE_API) {
+        if (!in_array($type, [self::TYPE_API, self::TYPE_TICKETING], true)) {
             $issues[] = [
                 'code' => 'unsupported_action_type',
                 'message' => 'Unsupported action type: ' . ($type === '' ? '(empty)' : $type),
@@ -223,12 +224,35 @@ final class SubmitConfigParser
             return null;
         }
 
-        if (!$this->validateApiConfig($config, $issues, $actionKey)) {
+        if ($type === self::TYPE_API) {
+            if (!$this->validateApiConfig($config, $issues, $actionKey)) {
+                return null;
+            }
+        } elseif (!$this->validateTicketingConfig($config, $issues, $actionKey)) {
             return null;
         }
 
         $config['isDownload'] = $this->toBool($config['isDownload'] ?? false);
+        $config['combine'] = $this->toBool($config['combine'] ?? false);
         $config['supports_idempotency'] = $this->toBool($config['supports_idempotency'] ?? false);
+
+        if ($config['combine'] && !$config['isDownload']) {
+            $issues[] = [
+                'code' => 'invalid_combine',
+                'message' => 'Action ' . $actionKey . ' must enable download before combining.',
+            ];
+
+            return null;
+        }
+
+        if ($config['combine'] && $iteration !== self::ITERATION_EACH) {
+            $issues[] = [
+                'code' => 'invalid_combine',
+                'message' => 'Action ' . $actionKey . ' must use each iteration when combining downloads.',
+            ];
+
+            return null;
+        }
 
         $seen[$actionKey] = true;
 
@@ -273,6 +297,61 @@ final class SubmitConfigParser
         ];
 
         return [false, null];
+    }
+
+    private function validateTicketingConfig(array $config, array &$issues, string $actionKey): bool
+    {
+        $params = $config['params'] ?? [];
+
+        if (!is_array($params) || !array_is_list($params)) {
+            $issues[] = [
+                'code' => 'invalid_ticketing_params',
+                'message' => 'Action ' . $actionKey . ' params must be a list.',
+            ];
+
+            return false;
+        }
+
+        foreach ($params as $param) {
+            if (!is_array($param)) {
+                $issues[] = [
+                    'code' => 'invalid_ticketing_params',
+                    'message' => 'Action ' . $actionKey . ' has a non-object param entry.',
+                ];
+
+                return false;
+            }
+
+            $paramName = $param['param_name'] ?? null;
+            if (!is_string($paramName) || trim($paramName) === '') {
+                $issues[] = [
+                    'code' => 'invalid_ticketing_params',
+                    'message' => 'Action ' . $actionKey . ' has a param without param_name.',
+                ];
+
+                return false;
+            }
+
+            if (array_key_exists('param_type', $param) && $param['param_type'] !== null && !is_string($param['param_type'])) {
+                $issues[] = [
+                    'code' => 'invalid_ticketing_params',
+                    'message' => 'Action ' . $actionKey . ' has a non-string param_type.',
+                ];
+
+                return false;
+            }
+
+            if (array_key_exists('form_id', $param) && $param['form_id'] !== null && !is_scalar($param['form_id'])) {
+                $issues[] = [
+                    'code' => 'invalid_ticketing_params',
+                    'message' => 'Action ' . $actionKey . ' has a non-scalar form_id.',
+                ];
+
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function validateApiConfig(array $config, array &$issues, string $actionKey): bool
@@ -385,7 +464,9 @@ final class SubmitConfigParser
 
     private function hasLegacyConflict(array $setup): bool
     {
-        foreach (['isAPI', 'isApproval', 'isNotif'] as $key) {
+        // Approval is intentionally allowed: submit actions are held until the
+        // AMS approval completes (see FormController::storeAnswers/updateAMSMapping).
+        foreach (['isAPI', 'isNotif'] as $key) {
             if ($this->toBool($setup[$key] ?? false)) {
                 return true;
             }

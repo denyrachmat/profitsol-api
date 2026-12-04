@@ -4,6 +4,8 @@ namespace App\Providers;
 
 use App\Services\PROMASYS\EloquentPromasysNotificationStore;
 use App\Services\PROMASYS\EloquentPromasysPortalStore;
+use App\Services\PROMASYS\PortalPromasysNotificationMailer;
+use App\Services\PROMASYS\PromasysNotificationMailer;
 use App\Services\PROMASYS\PromasysNotificationStore;
 use App\Services\PROMASYS\PromasysPortalStore;
 use Illuminate\Support\ServiceProvider;
@@ -32,6 +34,11 @@ class AppServiceProvider extends ServiceProvider
             PromasysPortalStore::class,
             EloquentPromasysPortalStore::class
         );
+
+        $this->app->bind(
+            PromasysNotificationMailer::class,
+            PortalPromasysNotificationMailer::class
+        );
     }
 
     /**
@@ -54,7 +61,7 @@ class AppServiceProvider extends ServiceProvider
         // Password reset link in email template...
         ResetPassword::createUrlUsing(static function ($notifiable, $token) {
             // Url of the fronted app for resetting password...
-            return 'http://192.168.100.32:8081/portal_v2/#/reset-password/' . $token;
+            return \App\Support\FeUrl::link('reset-password/' . $token);
         });
     }
 

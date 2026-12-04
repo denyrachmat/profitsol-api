@@ -10,6 +10,7 @@ class FormSubmission extends Model
     use HasFactory;
 
     public const STATUS_PENDING = 'pending';
+    public const STATUS_AWAITING_APPROVAL = 'awaiting_approval';
     public const STATUS_PROCESSING = 'processing';
     public const STATUS_SUCCESS = 'success';
     public const STATUS_PARTIAL = 'partial';

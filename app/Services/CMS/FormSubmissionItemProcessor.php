@@ -3,13 +3,15 @@
 namespace App\Services\CMS;
 
 use App\Services\CMS\Actions\ApiAction;
+use App\Services\CMS\Actions\TicketingAction;
 use App\Support\CMS\FormAnswerValueNormalizer;
 
 final class FormSubmissionItemProcessor
 {
     public function __construct(
         private ?FormAnswerValueNormalizer $normalizer = null,
-        private ?ApiAction $apiAction = null
+        private ?ApiAction $apiAction = null,
+        private ?TicketingAction $ticketingAction = null
     ) {
     }
 
@@ -17,6 +19,7 @@ final class FormSubmissionItemProcessor
     {
         $normalizer = $this->normalizer ?? new FormAnswerValueNormalizer();
         $apiAction = $this->apiAction ?? new ApiAction();
+        $ticketingAction = $this->ticketingAction ?? new TicketingAction();
 
         $answers = $context['answers'] ?? [];
         $sourceField = $item['source_field'] ?? null;
@@ -50,21 +53,37 @@ final class FormSubmissionItemProcessor
         }
 
         $actionType = (string) ($item['action_type'] ?? ($action['type'] ?? ''));
-        if ($actionType !== 'api') {
+        if (!in_array($actionType, ['api', 'ticketing'], true)) {
             return $base + [
                 'status' => 'skipped',
                 'error' => 'unsupported_action_type',
             ];
         }
 
-        $request = $apiAction->buildRequest($action['config'] ?? [], [
-            'source_field' => $sourceField,
-            'iteration' => $iteration,
-            'item_value' => $value,
-            'whole_value' => $normalizer->whole($sourceValue),
-            'answers' => $answers,
-            'idempotency_key' => $item['idempotency_key'] ?? null,
-        ]);
+        $request = $actionType === 'ticketing'
+            ? $ticketingAction->buildRequest($action['config'] ?? [], [
+                'source_field' => $sourceField,
+                'iteration' => $iteration,
+                'item_value' => $value,
+                'whole_value' => $normalizer->whole($sourceValue),
+                'answers' => $answers,
+                'idempotency_key' => $item['idempotency_key'] ?? null,
+            ])
+            : $apiAction->buildRequest($action['config'] ?? [], [
+                'source_field' => $sourceField,
+                'iteration' => $iteration,
+                'item_value' => $value,
+                'whole_value' => $normalizer->whole($sourceValue),
+                'answers' => $answers,
+                'idempotency_key' => $item['idempotency_key'] ?? null,
+            ]);
+
+        if ($actionType === 'ticketing' && trim((string) ($request['payload']['tktt_subject'] ?? '')) === '') {
+            return $base + [
+                'status' => 'skipped',
+                'error' => 'missing_ticket_subject',
+            ];
+        }
 
         return $base + [
             'status' => 'planned',
