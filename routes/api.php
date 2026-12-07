@@ -105,9 +105,11 @@ Route::get('phpinfo', function () {
 });
 
 Route::get('/whoami', function () {
+    $user = auth('sanctum')->user();
+
     return [
-        'auth' => auth()->check(),
-        'user' => optional(auth()->user())->only('id', 'email'),
+        'auth' => (bool) $user,
+        'user' => optional($user)->only('id', 'email', 'username'),
         'secure' => request()->isSecure(),
         'ip' => request()->ip(),
         'host' => request()->getHost(),
