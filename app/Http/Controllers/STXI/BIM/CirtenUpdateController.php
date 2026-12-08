@@ -65,6 +65,13 @@ class CirtenUpdateController extends BaseController
 
         foreach ($request->data as $key => $value) {
             $file = $value['path'] . '/' . $value['tenNum'] . '.xlsx';
+            if (!Storage::disk('la_bim')->exists($file)) {
+                $pdfSource = $value['path'] . '/' . $value['tenNum'] . '.pdf';
+                if (Storage::disk('la_bim')->exists($pdfSource)) {
+                    $file = $pdfSource;
+                }
+            }
+
             $filehtm = $value['path'] . '/' . $value['tenNumEpson'] . '.htm';
 
             if (!Storage::disk('la_bim')->exists($filehtm)) {
@@ -85,7 +92,30 @@ class CirtenUpdateController extends BaseController
                     $requestUsername
                 );
 
-                Excel::import($importer, $file, 'la_bim');
+                try {
+                    $importer->import($file, 'la_bim');
+                } catch (\Throwable $e) {
+                    logger()->error("store: source read failed | ten={$value['tenNum']} | " . get_class($e) . ': ' . $e->getMessage());
+
+                    Redis::publish('portalv2', json_encode([
+                        'app' => 'cirten',
+                        'message' => 'TEN ' . $value['tenNum'] . ' : source read failed (' . $e->getMessage() . ')',
+                        'type' => 'red',
+                        'status' => 'failed',
+                        'data' => [
+                            'secTenNo' => $value['tenNum'],
+                            'epsTenNo' => $value['tenNumEpson'],
+                        ],
+                    ]));
+
+                    $hasil[] = [
+                        'status' => false,
+                        'files' => [],
+                        'error' => $e->getMessage(),
+                    ];
+
+                    continue;
+                }
 
                 // Send To DMS
                 if (!empty($importer->data) && isset($importer->data) && isset($importer->data['send_data']) && !empty($importer->data['send_data'])) {
@@ -123,7 +153,7 @@ class CirtenUpdateController extends BaseController
                 logger()->warning("resubmitCirten send_data EMPTY, no job dispatched | ten={$id} | data=" . json_encode($importer->data));
                 Redis::publish('portalv2', json_encode([
                     'app' => 'cirten',
-                        'message' => 'TEN ' . $value['tenNum'] . ' : Excel data of ten not found, please check it !',
+                        'message' => 'TEN ' . $value['tenNum'] . ' : source data (Excel/PDF) of TEN not found, please check it !',
                         'type' => 'red',
                         'status' => 'failed',
                         'data' => [
@@ -143,7 +173,7 @@ class CirtenUpdateController extends BaseController
             } else {
                 Redis::publish('portalv2', json_encode([
                     'app' => 'cirten',
-                    'message' => 'TEN ' . $value['tenNum'] . ' : Failed to get excel files or HTML Files !',
+                    'message' => 'TEN ' . $value['tenNum'] . ' : Failed to get source (Excel/PDF) or HTML files !',
                     'type' => 'red',
                     'status' => 'failed',
                     'data' => [
@@ -200,6 +230,32 @@ class CirtenUpdateController extends BaseController
         if (!empty($cirtenMstr)) {
             // $submit = SyncActionCirten::dispatch($id, $cirtenMstr->CIRTEN_TENIEI, $cirtenMstr->CIRTEN_HTMFILEPATH, $cirtenMstr->CIRTEN_FILEPATH)->onQueue('SyncCirTentoOldDMS');
 
+            $sourcePath = $cirtenMstr->CIRTEN_FILEPATH;
+
+            if (empty($sourcePath) || !Storage::disk('la_bim')->exists($sourcePath)) {
+                $message = 'Missing: source file ' . ($sourcePath ?: '(CIRTEN_FILEPATH empty)');
+
+                CircularTenMstr::where('CIRTEN_NO', $id)->update([
+                    'CIRTEN_STATUS' => $message,
+                    'CIRTEN_STATUSFLG' => 1,
+                ]);
+
+                Redis::publish('portalv2', json_encode([
+                    'app' => 'cirten',
+                    'message' => 'TEN ' . $id . ' : ' . $message,
+                    'type' => 'red',
+                    'status' => 'failed',
+                    'data' => [
+                        'secTenNo' => $id,
+                        'epsTenNo' => $cirtenMstr->CIRTEN_TENIEI,
+                    ],
+                ]));
+
+                return $this->handleError('Re-sync TEN ' . $id . ' Failed: ' . $message, [
+                    'path' => $sourcePath,
+                ]);
+            }
+
             $importer = new ImportCircularTen(
                 $id,
                 $cirtenMstr->CIRTEN_HTMFILEPATH,
@@ -209,7 +265,27 @@ class CirtenUpdateController extends BaseController
                 $username
             );
 
-            Excel::import($importer, $cirtenMstr->CIRTEN_FILEPATH, 'la_bim');
+            try {
+                $importer->import($cirtenMstr->CIRTEN_FILEPATH, 'la_bim');
+            } catch (\Throwable $e) {
+                logger()->error("resubmitCirten source read failed | ten={$id} | " . get_class($e) . ': ' . $e->getMessage());
+
+                Redis::publish('portalv2', json_encode([
+                    'app' => 'cirten',
+                    'message' => 'TEN ' . $id . ' : source read failed (' . $e->getMessage() . ')',
+                    'type' => 'red',
+                    'status' => 'failed',
+                    'data' => [
+                        'secTenNo' => $id,
+                        'epsTenNo' => $cirtenMstr->CIRTEN_TENIEI,
+                    ],
+                ]));
+
+                return $this->handleError('Re-sync TEN ' . $id . ' Failed', [
+                    'path' => $cirtenMstr->CIRTEN_FILEPATH,
+                    'error' => $e->getMessage(),
+                ]);
+            }
 
             // return $this->handleError('Re-sync TEN ' . $id . ' Failed', $importer);
             // return $importer->data;
@@ -235,7 +311,7 @@ class CirtenUpdateController extends BaseController
             } else {
                 Redis::publish('portalv2', json_encode([
                     'app' => 'cirten',
-                    'message' => 'TEN ' . $id . ' : Excel data of ten not found, please check it !',
+                    'message' => 'TEN ' . $id . ' : source data (Excel/PDF) of TEN not found, please check it !',
                     'type' => 'red',
                     'status' => 'failed',
                     'data' => [
@@ -388,7 +464,7 @@ class CirtenUpdateController extends BaseController
                 $username
             );
 
-            Excel::import($importer, $getData->CIRTEN_FILEPATH, 'la_bim');
+            $importer->import($getData->CIRTEN_FILEPATH, 'la_bim');
 
             $pdf = Pdf::loadView('STXI/BIM/circularTenLayout', $importer->dataForPDF);
 
@@ -409,7 +485,7 @@ class CirtenUpdateController extends BaseController
         if (!empty($getData)) {
             $importer = new ImportCircularTen($ten, $getData->CIRTEN_HTMFILEPATH, $getData->CIRTEN_TENIEI, 3, $getData->CIRTEN_FILEPATH);
 
-            Excel::import($importer, $getData->CIRTEN_FILEPATH, 'la_bim');
+            $importer->import($getData->CIRTEN_FILEPATH, 'la_bim');
 
             return View('STXI/BIM/circularTenLayout', $importer->dataForPDF);
         } else {

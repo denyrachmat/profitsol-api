@@ -50,7 +50,7 @@ class SyncActionCirten implements ShouldQueue
     
             $importer = new ImportCircularTen($this->secTenNo, $this->HTMLPath, $this->epsTenNo, 2, $this->excelPath);
     
-            $cek = Excel::import($importer, $this->excelPath, 'la_bim');
+            $importer->import($this->excelPath, 'la_bim');
             // Send To DMS
             SyncCirTentoOldDMS::dispatch($importer->data['sendData'])->onQueue('SyncCirTentoOldDMS');
         } catch (\Throwable $e) {

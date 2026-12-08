@@ -30,4 +30,10 @@ return [
         'region' => env('AWS_DEFAULT_REGION', 'us-east-1'),
     ],
 
+    // Full path to the pdftotext binary (xpdf or poppler). If null, the
+    // package's common paths and the system PATH are used.
+    'pdftotext' => [
+        'binary' => env('PDFTOTEXT_BINARY'),
+    ],
+
 ];

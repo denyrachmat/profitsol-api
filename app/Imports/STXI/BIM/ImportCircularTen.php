@@ -4,6 +4,9 @@ namespace App\Imports\STXI\BIM;
 
 use Illuminate\Support\Collection;
 use Maatwebsite\Excel\Concerns\ToModel;
+use Maatwebsite\Excel\Concerns\WithEvents;
+use Maatwebsite\Excel\Concerns\RegistersEventListeners;
+use Maatwebsite\Excel\Events\AfterImport;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Symfony\Component\DomCrawler\Crawler;
@@ -17,9 +20,11 @@ use App\Models\STXI\BIM\CircularTenList;
 use App\Models\STXI\BIM\CircularTenMstr;
 use App\Models\STXI\BIM\CircularTenModelDet;
 
-class ImportCircularTen implements ToModel
+class ImportCircularTen implements ToModel, WithEvents
 {
-    public $data, $pdf, $dataForPDF, $tenNo, $tenEpsonNo, $options, $filepathExcel, $username;
+    use RegistersEventListeners;
+
+    public $data, $pdf, $dataForPDF, $tenNo, $tenEpsonNo, $options, $filepathExcel, $username, $emptyModelRows, $listCopiedFiles;
     /**
      * @param Collection $collection
      */
@@ -29,6 +34,7 @@ class ImportCircularTen implements ToModel
         $this->statusGetData = '';
         $this->getColsForStart = 0;
         $this->getRowsForModel = 0;
+        $this->emptyModelRows = 0;
         $this->data = [
             'model' => [],
             'content' => '',
@@ -42,6 +48,7 @@ class ImportCircularTen implements ToModel
         $this->options = $options;
         $this->filepathExcel = $filepathExcel;
         $this->username = $username;
+        $this->listCopiedFiles = null;
     }
 
     public function model(array $row)
@@ -85,30 +92,67 @@ class ImportCircularTen implements ToModel
         // For get List model & Subcon Code
         if ($this->nowRows >= $this->getRowsForModel && $this->statusGetData == 'getModel') {
             if (!empty($row[$this->getColsForStart])) {
+                $this->emptyModelRows = 0;
+
                 foreach ($row as $keyModel => $valueModel) {
-                    $cekItem = str_contains($valueModel, '-') ? explode('-', $valueModel)[0] : $valueModel;
-                    $implodeItem = implode('', explode('-', $valueModel));
+                    $valueModel = trim((string) $valueModel);
+
+                    if ($valueModel === '') {
+                        continue;
+                    }
+
+                    // Item codes always contain at least 6 digits; this skips
+                    // spec/model-name cells that would otherwise query the item
+                    // master with meaningless patterns.
+                    if (!preg_match('/\d{6,}/', $valueModel)) {
+                        continue;
+                    }
+
+                    $implodeItem = $this->normalizeItemCode($valueModel);
+                    $cekItem = preg_replace('/\s+/', '', $valueModel);
+                    if (str_contains($cekItem, '-')) {
+                        $cekItem = explode('-', $cekItem)[0];
+                    }
+
                     $cekItemExists = array_filter($this->data['model'], function ($f) use ($cekItem, $implodeItem) {
-                        if ($f == $cekItem || str_contains(strtolower($implodeItem), $f)) {
-                            return $f;
-                        }
+                        return $f == $cekItem || str_contains(strtolower($implodeItem), strtolower((string) $f));
                     });
 
                     if (count($cekItemExists) === 0) {
                         $getDataItem = $this->getItemMaster($implodeItem, $cekItem);
 
-                        if (!empty($valueModel) && strlen($valueModel) > 4 && count($getDataItem) > 0) {
-
+                        if (strlen($valueModel) > 4 && count($getDataItem) > 0) {
                             $this->data['ten'] = $this->tenNo;
                             $this->data['model_cek'][$getDataItem['model']] = $getDataItem['model'];
-                            $this->data['model'] = count($getDataItem) > 0 ? array_values($getDataItem['listSub']) : '';
-                            $this->data['valmodel'][] = count($getDataItem) > 0 ? $getDataItem['valmodel'] : [];
-                            // $this->data['cekItem'] = $getDataItem;
+                            $this->data['valmodel'][] = $getDataItem['valmodel'];
+
+                            $listSub = array_values($getDataItem['listSub'] ?? []);
+                            if (!empty($listSub)) {
+                                // Accumulate across rows; do not let a later item
+                                // with no supplier wipe out an earlier match.
+                                $this->data['model'] = array_values(array_unique(array_merge(
+                                    (array) ($this->data['model'] ?? []),
+                                    $listSub
+                                )));
+                            } else {
+                                $this->data['unmapped_items'][] = $getDataItem['model'];
+                                $this->data['unmapped_items'] = array_values(array_unique($this->data['unmapped_items']));
+                            }
+                        } elseif (preg_match('/^\d{6,}(?:\s*-\s*(?:\d{1,3}|\*\*))?(?:\s*->\s*\d{1,3})?$/', $valueModel)) {
+                            // Keep the raw code so the status can tell the user
+                            // exactly which item could not be matched.
+                            $this->data['unmatched_items'][] = $valueModel;
+                            $this->data['unmatched_items'] = array_values(array_unique($this->data['unmatched_items']));
                         }
                     }
                 }
             } else {
-                $this->statusGetData = '';
+                // Some TEN layouts put an empty row between the header and the
+                // first data row, so only stop after a short gap.
+                $this->emptyModelRows++;
+                if ($this->emptyModelRows >= 3) {
+                    $this->statusGetData = '';
+                }
             }
         }
 
@@ -166,7 +210,16 @@ class ImportCircularTen implements ToModel
         }
 
         // For Exec Content
-        $filenya = Storage::disk('la_bim')->get($this->htmlEpson);
+        $filenya = '';
+        try {
+            $filenya = Storage::disk('la_bim')->get($this->htmlEpson);
+        } catch (\Throwable $e) {
+            logger()->warning('ImportCircularTen: HTML source not readable', [
+                'ten' => $this->tenNo,
+                'path' => $this->htmlEpson,
+                'error' => $e->getMessage(),
+            ]);
+        }
 
         if ($filenya !== false && !mb_check_encoding($filenya, 'UTF-8')) {
             $detected = mb_detect_encoding($filenya, ['UTF-8', 'SJIS', 'CP932', 'EUC-JP', 'ISO-8859-1', 'Windows-1252'], true);
@@ -176,7 +229,7 @@ class ImportCircularTen implements ToModel
             }
         }
 
-        $crawler = new Crawler($filenya);
+        $crawler = new Crawler((string) $filenya);
 
         $listItem = $crawler->filterXPath('//*[@style="word-wrap: break-word;"]')->extract(['_text']);
 
@@ -191,20 +244,16 @@ class ImportCircularTen implements ToModel
 
         $this->data['cekaja'] = $cekTen;
 
-        $this->data['mail_date'] = $cekTen->CTT_EMLDT;
-        $this->data['subject'] = $cekTen->CTT_SUBJECT;
+        $this->data['mail_date'] = $cekTen->CTT_EMLDT ?? null;
+        $this->data['subject'] = $cekTen->CTT_SUBJECT ?? null;
 
-        $pathInfo = pathinfo($this->htmlEpson);
-        $directoryPath = $pathInfo['dirname'];
-
-        $filesData = Storage::disk('la_bim')->files($directoryPath);
-
-        // return $filesData;
-        $listCopiedFiles = [];
-        foreach ($filesData as $file) {
-            Storage::writeStream('public/circular_ten/'.$this->tenEpsonNo.'/'.basename($file), Storage::disk('la_bim')->readStream($file));
-            $listCopiedFiles[] = basename($file);
+        // Copy the source folder only once per import. This used to run on
+        // every row and made large TEN folders extremely slow (and it could
+        // block on a file that was still open).
+        if ($this->listCopiedFiles === null) {
+            $this->listCopiedFiles = $this->copySourceFiles();
         }
+        $listCopiedFiles = $this->listCopiedFiles;
 
         // Copy to local storage laravel
 
@@ -286,10 +335,10 @@ class ImportCircularTen implements ToModel
 
             $status = '';
             if (count($this->data['model']) === 0) {
-                $status .= 'Model not found on Excel of Ten, please add it manually !!';
+                $status .= 'Missing: model list (Applicable section)';
 
                 if (empty($this->data['content'])) {
-                    $status .= '<br>Content not found, please check the excel !!';
+                    $status .= '<br>Missing: content table (Contents section)';
                 }
 
                 $storedTen = CircularTenMstr::updateOrCreate([
@@ -301,7 +350,7 @@ class ImportCircularTen implements ToModel
                     'CIRTEN_STATUSFLG' => 1
                 ]);
             } elseif (empty($this->data['content'])) {
-                $status .= '<br>Content not found, please check the excel !!';
+                $status .= 'Missing: content table (Contents section)';
 
                 $storedTen = CircularTenMstr::updateOrCreate([
                     'CIRTEN_NO' => $this->tenNo
@@ -364,21 +413,9 @@ class ImportCircularTen implements ToModel
                 $this->data['send_data'] = $datas;
             }
 
-            $datas = [
-                'ten' => $this->tenNo,
-                'ten_epson' => $this->tenEpsonNo,
-                'mail_date' => $this->data['mail_date'],
-                'subject' => $this->data['subject'],
-                'model' => $this->data['model'],
-                'content' => $this->data['content'],
-                'list_files' => $listCopiedFiles,
-                'exec_sch' => $this->data['exec'],
-                'reason' => $this->data['reason'],
-                'username' => $this->username
-            ];
-
-            // logger(json_encode($datas));
-            $this->pdf = $this->generateDocument($this->data['mail_date'], $datas, true);
+            // The cover PDF is generated on demand (DMS/print), not while
+            // importing every row. Generating it here is expensive and can
+            // fail the whole import before the final status is written.
         }
 
         // For reprint
@@ -398,6 +435,217 @@ class ImportCircularTen implements ToModel
 
             $this->dataForPDF = $datas;
         }
+    }
+
+    /**
+     * Copy the source folder (HTML, XLSX/PDF, attachments) to local storage
+     * once per import. Returns the file names used by the cover PDF.
+     */
+    private function copySourceFiles(): array
+    {
+        $directoryPath = pathinfo($this->htmlEpson, PATHINFO_DIRNAME);
+        $filesData = Storage::disk('la_bim')->files($directoryPath);
+
+        $listCopiedFiles = [];
+        foreach ($filesData as $file) {
+            try {
+                Storage::writeStream(
+                    'public/circular_ten/' . $this->tenEpsonNo . '/' . basename($file),
+                    Storage::disk('la_bim')->readStream($file)
+                );
+                $listCopiedFiles[] = basename($file);
+            } catch (\Throwable $e) {
+                logger()->warning('ImportCircularTen: failed to copy source file', [
+                    'ten' => $this->tenNo,
+                    'file' => $file,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
+        return $listCopiedFiles;
+    }
+
+    /**
+     * Normalize item codes coming from the Excel/PDF source.
+     *
+     * "2233110-03"    -> "223311003"
+     * "2214362 -01"   -> "221436201"
+     * "2242452-**"    -> "2242452"
+     * "2247019-00->01" -> "224701900"
+     */
+    private function normalizeItemCode(string $value): string
+    {
+        $value = trim($value);
+        $value = preg_replace('/\s+/', '', $value);
+        $value = explode('->', $value)[0];
+        $value = preg_replace('/-\*\*$/', '', $value);
+
+        return str_replace('-', '', $value);
+    }
+
+    /**
+     * Finalize the row status once the whole file has been read.
+     *
+     * Previously the status was written on every row, so an early row could
+     * leave a stale "not found" message even when later rows supplied the
+     * data. This also makes the message say exactly what is missing.
+     */
+    public function afterImport(AfterImport $event): void
+    {
+        $this->finalizeStatus();
+    }
+
+    /**
+     * Import an XLSX or PDF source. Controllers should use this instead of
+     * Excel::import() so a PDF CIRTEN_FILEPATH also works.
+     */
+    public function import(string $path, string $disk = 'la_bim'): void
+    {
+        try {
+            if (strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'pdf') {
+                $this->importFromPdf($path, $disk);
+
+                return;
+            }
+
+            Excel::import($this, $path, $disk);
+        } catch (\Throwable $e) {
+            $this->data['source_error'] = $e->getMessage();
+            $this->finalizeStatus();
+
+            throw $e;
+        }
+    }
+
+    public function importFromPdf(string $path, string $disk = 'la_bim'): void
+    {
+        $absolute = Storage::disk($disk)->path($path);
+        $temporary = null;
+
+        // pdftotext may not be able to read a UNC/network path directly, so
+        // copy the PDF to a local temp file when needed.
+        if (!is_readable($absolute)) {
+            $temporary = tempnam(sys_get_temp_dir(), 'cirten_pdf_');
+            if ($temporary === false || file_put_contents($temporary, Storage::disk($disk)->get($path)) === false) {
+                throw new \RuntimeException('Unable to read PDF source: ' . $path);
+            }
+            $absolute = $temporary;
+        }
+
+        try {
+            $rows = (new CircularTenPdfReader())->rowsFromFile($absolute);
+        } finally {
+            if ($temporary !== null) {
+                @unlink($temporary);
+            }
+        }
+
+        foreach ($rows as $row) {
+            $this->model($row);
+        }
+
+        $this->finalizeStatus();
+    }
+
+    public function finalizeStatus(): void
+    {
+        if ($this->options !== 2) {
+            return;
+        }
+
+        $issues = $this->collectStatusIssues();
+        $status = implode('<br>', $issues);
+
+        // CIRTEN_STATUS is nvarchar(255); keep a long issue list from failing
+        // the update (the full list is written to the log).
+        if (mb_strlen($status) > 255) {
+            $status = mb_substr($status, 0, 252) . '...';
+        }
+
+        CircularTenMstr::updateOrCreate([
+            'CIRTEN_NO' => $this->tenNo,
+        ], [
+            'CIRTEN_NO' => $this->tenNo,
+            'CIRTEN_MAILDT' => $this->data['mail_date'] ?? null,
+            'CIRTEN_STATUS' => $status,
+            'CIRTEN_STATUSFLG' => 1,
+        ]);
+    }
+
+    private function collectStatusIssues(): array
+    {
+        $issues = [];
+
+        if (!empty($this->data['source_error'])) {
+            $issues[] = 'Source read error: ' . $this->data['source_error'];
+        }
+
+        if (empty($this->data['model'])) {
+            $issues[] = 'Missing: model list (Applicable section)';
+        }
+
+        if (empty($this->data['content'])) {
+            $issues[] = 'Missing: content table (Contents section)';
+        }
+
+        if (empty($this->data['subject'])) {
+            $issues[] = 'Missing: subject (TEN list)';
+        }
+
+        if (empty($this->data['mail_date'])) {
+            $issues[] = 'Missing: email date (TEN list)';
+        }
+
+        if (empty($this->data['exec'])) {
+            $issues[] = 'Missing: execution schedule (HTML)';
+        }
+
+        if (empty($this->data['reason'])) {
+            $issues[] = 'Missing: reason (HTML)';
+        }
+
+        $unmapped = array_values(array_unique(array_filter((array) ($this->data['unmapped_items'] ?? []))));
+        if (!empty($unmapped)) {
+            logger()->warning('ImportCircularTen: item code(s) without supplier mapping', [
+                'ten' => $this->tenNo,
+                'items' => $unmapped,
+            ]);
+
+            $preview = array_slice($unmapped, 0, 5);
+            $more = count($unmapped) > 5 ? ' (+' . (count($unmapped) - 5) . ' more)' : '';
+            $issues[] = 'Warning: item code has no supplier mapping: ' . implode(', ', $preview) . $more;
+        }
+
+        $unmatched = array_values(array_unique(array_filter((array) ($this->data['unmatched_items'] ?? []))));
+
+        // Drop short base fragments when the longer code is already listed
+        // (e.g. "2227132" is only the prefix of "22271320").
+        usort($unmatched, fn($a, $b) => strlen($b) <=> strlen($a));
+        $filtered = [];
+        foreach ($unmatched as $code) {
+            $digits = preg_replace('/[^\d]/', '', $code);
+            foreach ($filtered as $kept) {
+                if (str_starts_with(preg_replace('/[^\d]/', '', $kept), $digits)) {
+                    continue 2;
+                }
+            }
+            $filtered[] = $code;
+        }
+        $unmatched = $filtered;
+
+        if (!empty($unmatched)) {
+            logger()->warning('ImportCircularTen: item code(s) not matched', [
+                'ten' => $this->tenNo,
+                'items' => $unmatched,
+            ]);
+
+            $preview = array_slice($unmatched, 0, 5);
+            $more = count($unmatched) > 5 ? ' (+' . (count($unmatched) - 5) . ' more)' : '';
+            $issues[] = 'Warning: item code not matched: ' . implode(', ', $preview) . $more;
+        }
+
+        return $issues;
     }
 
     function generateDocument($emailDate, $datas, $isExport = false)
