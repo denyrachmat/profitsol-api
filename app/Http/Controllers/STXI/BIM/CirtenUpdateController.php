@@ -210,89 +210,138 @@ class CirtenUpdateController extends BaseController
     }
 
     /**
-     * Resolve the real source file for a TEN. Older rows point to an .xlsx
-     * that has since been replaced by a .pdf (or vice versa). If the sibling
-     * exists, use it and persist the new path.
+     * Resolve the real source file for a TEN. Older rows can point to an
+     * .xlsx that was replaced by a .pdf, and the share can also be reorganised
+     * (e.g. "2026/11/folder" moved to "2026/folder").
      */
     private function resolveCirtenSourcePath(string $tenNo, ?string $storedPath, string $disk = 'la_bim'): ?string
     {
-        $storage = Storage::disk($disk);
+        return $this->resolveCirtenFile($tenNo, $storedPath, ['xlsx', 'pdf'], 'CIRTEN_FILEPATH', $disk);
+    }
 
-        if (!empty($storedPath) && $storage->exists($storedPath)) {
-            return $storedPath;
-        }
+    private function resolveCirtenHtmlPath(string $tenNo, ?string $storedPath, string $disk = 'la_bim'): ?string
+    {
+        return $this->resolveCirtenFile($tenNo, $storedPath, ['html', 'htm'], 'CIRTEN_HTMFILEPATH', $disk);
+    }
+
+    private function resolveCirtenFile(
+        string $tenNo,
+        ?string $storedPath,
+        array $extensions,
+        string $column,
+        string $disk
+    ): ?string {
+        $storage = Storage::disk($disk);
+        $extensions = array_map('strtolower', $extensions);
 
         if (empty($storedPath)) {
             return null;
         }
 
-        $extension = strtolower(pathinfo($storedPath, PATHINFO_EXTENSION));
-        $candidates = [];
-
-        if ($extension === 'xlsx') {
-            $candidates[] = preg_replace('/\.xlsx$/i', '.pdf', $storedPath);
-        } elseif ($extension === 'pdf') {
-            $candidates[] = preg_replace('/\.pdf$/i', '.xlsx', $storedPath);
-        } else {
-            $candidates[] = $storedPath . '.pdf';
-            $candidates[] = $storedPath . '.xlsx';
+        if ($storage->exists($storedPath)) {
+            return $storedPath;
         }
 
-        foreach ($candidates as $candidate) {
-            if ($candidate !== $storedPath && $storage->exists($candidate)) {
-                return $this->switchCirtenSource($tenNo, $storedPath, $candidate);
-            }
-        }
-
-        // Fallback: the PDF may not use exactly the same base name (for
-        // example it may be named after the IEI TEN). Look inside the folder.
+        $base = preg_replace('/\.[^.]+$/', '', $storedPath);
         $folder = pathinfo($storedPath, PATHINFO_DIRNAME);
         $folderName = basename($folder);
-        $outerTen = explode(' ', $folderName)[0] ?? '';
+        $inner = strtolower($tenNo);
+        $outer = strtolower(explode(' ', $folderName)[0] ?? '');
 
-        try {
-            $files = $storage->files($folder);
-        } catch (\Throwable $e) {
-            $files = [];
+        $candidates = [];
+        foreach ($extensions as $extension) {
+            $candidates[] = $base . '.' . $extension;
         }
 
-        $matches = array_values(array_filter($files, function ($file) use ($tenNo, $outerTen) {
-            if (strtolower(pathinfo($file, PATHINFO_EXTENSION)) !== 'pdf') {
-                return false;
+        // Same folder, different extension.
+        foreach ($candidates as $candidate) {
+            if ($candidate !== $storedPath && $storage->exists($candidate)) {
+                return $this->switchCirtenPath($tenNo, $column, $storedPath, $candidate);
+            }
+        }
+
+        // The month folder may have been removed: 2026/11/folder -> 2026/folder.
+        $monthless = preg_replace('#^(\d{4})/\d{1,2}/(.+)$#', '$1/$2', $storedPath);
+        if ($monthless !== $storedPath) {
+            if ($storage->exists($monthless)) {
+                return $this->switchCirtenPath($tenNo, $column, $storedPath, $monthless);
             }
 
-            $base = strtolower(pathinfo($file, PATHINFO_FILENAME));
-            $inner = strtolower($tenNo);
-            $outer = strtolower($outerTen);
-
-            return ($inner !== '' && str_contains($base, $inner))
-                || ($outer !== '' && str_contains($base, $outer));
-        }));
-
-        if (count($matches) === 1) {
-            return $this->switchCirtenSource($tenNo, $storedPath, $matches[0]);
+            $monthlessBase = preg_replace('/\.[^.]+$/', '', $monthless);
+            foreach ($extensions as $extension) {
+                $candidate = $monthlessBase . '.' . $extension;
+                if ($storage->exists($candidate)) {
+                    return $this->switchCirtenPath($tenNo, $column, $storedPath, $candidate);
+                }
+            }
         }
 
-        logger()->warning('Cirten source not resolved', [
+        // Search under the year for a folder named after the inner/outer TEN.
+        $year = substr($storedPath, 0, 4);
+        try {
+            $yearDirs = $storage->directories($year);
+        } catch (\Throwable $e) {
+            $yearDirs = [];
+        }
+
+        $folderMatches = array_values(array_filter($yearDirs, function ($dir) use ($inner, $outer) {
+            $name = strtolower(basename($dir));
+
+            return ($inner !== '' && str_contains($name, $inner))
+                || ($outer !== '' && str_contains($name, $outer));
+        }));
+
+        foreach ($folderMatches as $dir) {
+            foreach ($extensions as $extension) {
+                $candidate = $dir . '/' . basename($base) . '.' . $extension;
+                if ($storage->exists($candidate)) {
+                    return $this->switchCirtenPath($tenNo, $column, $storedPath, $candidate);
+                }
+            }
+
+            try {
+                $files = $storage->files($dir);
+            } catch (\Throwable $e) {
+                $files = [];
+            }
+
+            foreach ($files as $file) {
+                $fileExt = strtolower(pathinfo($file, PATHINFO_EXTENSION));
+                if (!in_array($fileExt, $extensions, true)) {
+                    continue;
+                }
+
+                $fileBase = strtolower(pathinfo($file, PATHINFO_FILENAME));
+                if (($inner !== '' && str_contains($fileBase, $inner))
+                    || ($outer !== '' && str_contains($fileBase, $outer))) {
+                    return $this->switchCirtenPath($tenNo, $column, $storedPath, $file);
+                }
+            }
+        }
+
+        logger()->warning('Cirten file not resolved', [
             'ten' => $tenNo,
+            'column' => $column,
             'stored' => $storedPath,
             'root' => config("filesystems.disks.{$disk}.root"),
             'folder' => $folder,
-            'files' => $files,
-            'matches' => $matches,
+            'monthless' => $monthless,
+            'year_dirs' => $yearDirs,
+            'folder_matches' => $folderMatches,
         ]);
 
         return null;
     }
 
-    private function switchCirtenSource(string $tenNo, string $from, string $to): string
+    private function switchCirtenPath(string $tenNo, string $column, string $from, string $to): string
     {
         CircularTenMstr::where('CIRTEN_NO', $tenNo)->update([
-            'CIRTEN_FILEPATH' => $to,
+            $column => $to,
         ]);
 
-        logger()->info('Cirten source path switched', [
+        logger()->info('Cirten path switched', [
             'ten' => $tenNo,
+            'column' => $column,
             'from' => $from,
             'to' => $to,
         ]);
@@ -322,6 +371,8 @@ class CirtenUpdateController extends BaseController
             // $submit = SyncActionCirten::dispatch($id, $cirtenMstr->CIRTEN_TENIEI, $cirtenMstr->CIRTEN_HTMFILEPATH, $cirtenMstr->CIRTEN_FILEPATH)->onQueue('SyncCirTentoOldDMS');
 
             $sourcePath = $this->resolveCirtenSourcePath($id, $cirtenMstr->CIRTEN_FILEPATH);
+            $htmlPath = $this->resolveCirtenHtmlPath($id, $cirtenMstr->CIRTEN_HTMFILEPATH)
+                ?: $cirtenMstr->CIRTEN_HTMFILEPATH;
 
             if (empty($sourcePath)) {
                 $storedPath = $cirtenMstr->CIRTEN_FILEPATH;
@@ -356,7 +407,7 @@ class CirtenUpdateController extends BaseController
 
             $importer = new ImportCircularTen(
                 $id,
-                $cirtenMstr->CIRTEN_HTMFILEPATH,
+                $htmlPath,
                 $cirtenMstr->CIRTEN_TENIEI,
                 2,
                 $sourcePath,
@@ -399,7 +450,7 @@ class CirtenUpdateController extends BaseController
                     'data' => [
                         'secTenNo' => $id,
                         'epsTenNo' => $cirtenMstr->CIRTEN_TENIEI,
-                        'HTMLPath' => $cirtenMstr->CIRTEN_HTMFILEPATH,
+                        'HTMLPath' => $htmlPath,
                         'excelPath' => $cirtenMstr->CIRTEN_FILEPATH
                     ],
                     'cek' => $importer
@@ -415,7 +466,7 @@ class CirtenUpdateController extends BaseController
                     'data' => [
                         'secTenNo' => $id,
                         'epsTenNo' => $cirtenMstr->CIRTEN_TENIEI,
-                        'HTMLPath' => $cirtenMstr->CIRTEN_HTMFILEPATH,
+                        'HTMLPath' => $htmlPath,
                         'excelPath' => $cirtenMstr->CIRTEN_FILEPATH
                     ],
                     'cek' => json_encode($importer)
@@ -448,7 +499,21 @@ class CirtenUpdateController extends BaseController
     {
         $getYear = date('Y', strtotime($date));
         $getMonth = date('m', strtotime($date));
-        $listData = Storage::disk('la_bim')->directories($getYear . '/' . $getMonth);
+
+        // Support both YYYY/MM/<folder> and YYYY/<folder> share layouts.
+        try {
+            $monthDirs = Storage::disk('la_bim')->directories($getYear . '/' . $getMonth);
+        } catch (\Throwable $e) {
+            $monthDirs = [];
+        }
+
+        try {
+            $yearDirs = Storage::disk('la_bim')->directories($getYear);
+        } catch (\Throwable $e) {
+            $yearDirs = [];
+        }
+
+        $listData = array_values(array_unique(array_merge($monthDirs, $yearDirs)));
 
         $hasil = [];
         foreach ($listData as $key => $value) {
@@ -556,6 +621,8 @@ class CirtenUpdateController extends BaseController
 
         if (!empty($getData)) {
             $sourcePath = $this->resolveCirtenSourcePath($ten, $getData->CIRTEN_FILEPATH);
+            $htmlPath = $this->resolveCirtenHtmlPath($ten, $getData->CIRTEN_HTMFILEPATH)
+                ?: $getData->CIRTEN_HTMFILEPATH;
 
             if (empty($sourcePath)) {
                 return $this->handleError('Source file not found for TEN ' . $ten, [
@@ -565,7 +632,7 @@ class CirtenUpdateController extends BaseController
 
             $importer = new ImportCircularTen(
                 $ten,
-                $getData->CIRTEN_HTMFILEPATH,
+                $htmlPath,
                 $getData->CIRTEN_TENIEI,
                 3,
                 $sourcePath,
@@ -592,6 +659,8 @@ class CirtenUpdateController extends BaseController
 
         if (!empty($getData)) {
             $sourcePath = $this->resolveCirtenSourcePath($ten, $getData->CIRTEN_FILEPATH);
+            $htmlPath = $this->resolveCirtenHtmlPath($ten, $getData->CIRTEN_HTMFILEPATH)
+                ?: $getData->CIRTEN_HTMFILEPATH;
 
             if (empty($sourcePath)) {
                 return $this->handleError('Source file not found for TEN ' . $ten, [
@@ -599,7 +668,7 @@ class CirtenUpdateController extends BaseController
                 ]);
             }
 
-            $importer = new ImportCircularTen($ten, $getData->CIRTEN_HTMFILEPATH, $getData->CIRTEN_TENIEI, 3, $sourcePath);
+            $importer = new ImportCircularTen($ten, $htmlPath, $getData->CIRTEN_TENIEI, 3, $sourcePath);
 
             $importer->import($sourcePath, 'la_bim');
 
