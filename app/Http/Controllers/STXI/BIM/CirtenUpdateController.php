@@ -210,6 +210,54 @@ class CirtenUpdateController extends BaseController
     }
 
     /**
+     * Resolve the real source file for a TEN. Older rows point to an .xlsx
+     * that has since been replaced by a .pdf (or vice versa). If the sibling
+     * exists, use it and persist the new path.
+     */
+    private function resolveCirtenSourcePath(string $tenNo, ?string $storedPath, string $disk = 'la_bim'): ?string
+    {
+        $storage = Storage::disk($disk);
+
+        if (!empty($storedPath) && $storage->exists($storedPath)) {
+            return $storedPath;
+        }
+
+        if (empty($storedPath)) {
+            return null;
+        }
+
+        $extension = strtolower(pathinfo($storedPath, PATHINFO_EXTENSION));
+        $candidates = [];
+
+        if ($extension === 'xlsx') {
+            $candidates[] = preg_replace('/\.xlsx$/i', '.pdf', $storedPath);
+        } elseif ($extension === 'pdf') {
+            $candidates[] = preg_replace('/\.pdf$/i', '.xlsx', $storedPath);
+        } else {
+            $candidates[] = $storedPath . '.pdf';
+            $candidates[] = $storedPath . '.xlsx';
+        }
+
+        foreach ($candidates as $candidate) {
+            if ($candidate !== $storedPath && $storage->exists($candidate)) {
+                CircularTenMstr::where('CIRTEN_NO', $tenNo)->update([
+                    'CIRTEN_FILEPATH' => $candidate,
+                ]);
+
+                logger()->info('Cirten source path switched', [
+                    'ten' => $tenNo,
+                    'from' => $storedPath,
+                    'to' => $candidate,
+                ]);
+
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Display the specified resource.
      */
     public function show(string $id)
@@ -230,10 +278,10 @@ class CirtenUpdateController extends BaseController
         if (!empty($cirtenMstr)) {
             // $submit = SyncActionCirten::dispatch($id, $cirtenMstr->CIRTEN_TENIEI, $cirtenMstr->CIRTEN_HTMFILEPATH, $cirtenMstr->CIRTEN_FILEPATH)->onQueue('SyncCirTentoOldDMS');
 
-            $sourcePath = $cirtenMstr->CIRTEN_FILEPATH;
+            $sourcePath = $this->resolveCirtenSourcePath($id, $cirtenMstr->CIRTEN_FILEPATH);
 
-            if (empty($sourcePath) || !Storage::disk('la_bim')->exists($sourcePath)) {
-                $message = 'Missing: source file ' . ($sourcePath ?: '(CIRTEN_FILEPATH empty)');
+            if (empty($sourcePath)) {
+                $message = 'Missing: source file ' . ($cirtenMstr->CIRTEN_FILEPATH ?: '(CIRTEN_FILEPATH empty)');
 
                 CircularTenMstr::where('CIRTEN_NO', $id)->update([
                     'CIRTEN_STATUS' => $message,
@@ -261,12 +309,12 @@ class CirtenUpdateController extends BaseController
                 $cirtenMstr->CIRTEN_HTMFILEPATH,
                 $cirtenMstr->CIRTEN_TENIEI,
                 2,
-                $cirtenMstr->CIRTEN_FILEPATH,
+                $sourcePath,
                 $username
             );
 
             try {
-                $importer->import($cirtenMstr->CIRTEN_FILEPATH, 'la_bim');
+                $importer->import($sourcePath, 'la_bim');
             } catch (\Throwable $e) {
                 logger()->error("resubmitCirten source read failed | ten={$id} | " . get_class($e) . ': ' . $e->getMessage());
 
@@ -282,7 +330,7 @@ class CirtenUpdateController extends BaseController
                 ]));
 
                 return $this->handleError('Re-sync TEN ' . $id . ' Failed', [
-                    'path' => $cirtenMstr->CIRTEN_FILEPATH,
+                    'path' => $sourcePath,
                     'error' => $e->getMessage(),
                 ]);
             }
@@ -455,16 +503,24 @@ class CirtenUpdateController extends BaseController
             ->first();
 
         if (!empty($getData)) {
+            $sourcePath = $this->resolveCirtenSourcePath($ten, $getData->CIRTEN_FILEPATH);
+
+            if (empty($sourcePath)) {
+                return $this->handleError('Source file not found for TEN ' . $ten, [
+                    'path' => $getData->CIRTEN_FILEPATH,
+                ]);
+            }
+
             $importer = new ImportCircularTen(
                 $ten,
                 $getData->CIRTEN_HTMFILEPATH,
                 $getData->CIRTEN_TENIEI,
                 3,
-                $getData->CIRTEN_FILEPATH,
+                $sourcePath,
                 $username
             );
 
-            $importer->import($getData->CIRTEN_FILEPATH, 'la_bim');
+            $importer->import($sourcePath, 'la_bim');
 
             $pdf = Pdf::loadView('STXI/BIM/circularTenLayout', $importer->dataForPDF);
 
@@ -483,9 +539,17 @@ class CirtenUpdateController extends BaseController
             ->first();
 
         if (!empty($getData)) {
-            $importer = new ImportCircularTen($ten, $getData->CIRTEN_HTMFILEPATH, $getData->CIRTEN_TENIEI, 3, $getData->CIRTEN_FILEPATH);
+            $sourcePath = $this->resolveCirtenSourcePath($ten, $getData->CIRTEN_FILEPATH);
 
-            $importer->import($getData->CIRTEN_FILEPATH, 'la_bim');
+            if (empty($sourcePath)) {
+                return $this->handleError('Source file not found for TEN ' . $ten, [
+                    'path' => $getData->CIRTEN_FILEPATH,
+                ]);
+            }
+
+            $importer = new ImportCircularTen($ten, $getData->CIRTEN_HTMFILEPATH, $getData->CIRTEN_TENIEI, 3, $sourcePath);
+
+            $importer->import($sourcePath, 'la_bim');
 
             return View('STXI/BIM/circularTenLayout', $importer->dataForPDF);
         } else {
