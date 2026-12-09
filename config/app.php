@@ -55,7 +55,7 @@ return [
 
     'fe_url' => env('FE_URL') ?: (
         env('APP_ENV', 'production') === 'production'
-            ? 'http://192.168.100.32:8081/portal_v2'
+            ? 'https://intranet.sumitronics-indonesia.com'
             : 'http://localhost:8080'
     ),
 

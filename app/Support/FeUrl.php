@@ -9,7 +9,9 @@ namespace App\Support;
  * - Otherwise falls back based on APP_ENV: local for development, the
  *   deployed intranet portal for production.
  *
- * Links are always emitted in hash-router form: "<base>/#/<path>".
+ * The portal runs vue-router in history mode, so links are emitted without a
+ * hash: "<base>/<path>". Configs that still carry a trailing "/#" (legacy
+ * hash-router base URL) are normalised by stripping it.
  */
 final class FeUrl
 {
@@ -19,7 +21,7 @@ final class FeUrl
 
         if ($url === '') {
             $url = config('app.env') === 'production'
-                ? 'http://192.168.100.32:8081/portal_v2'
+                ? 'https://intranet.sumitronics-indonesia.com'
                 : 'http://localhost:8080';
         }
 
@@ -37,6 +39,6 @@ final class FeUrl
     {
         $path = ltrim($path, '/');
 
-        return self::base() . '/#' . ($path === '' ? '' : '/' . $path);
+        return self::base() . ($path === '' ? '' : '/' . $path);
     }
 }
