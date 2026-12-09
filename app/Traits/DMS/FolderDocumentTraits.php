@@ -1764,10 +1764,20 @@ trait FolderDocumentTraits
         $driver = strtolower($r->ddrm_driver);
 
         if ($driver === 'local') {
-            $root = rtrim(str_replace('\\', '/', $r->ddrm_root), '/');
+            $rawRoot = $r->ddrm_root;
+            $driveMap = config('dms.drive_map', []);
 
-            if (!is_dir($r->ddrm_root) || !is_readable($r->ddrm_root)) {
-                throw new \RuntimeException("Local disk root not accessible: {$r->ddrm_root}");
+            if (!empty($driveMap)) {
+                $rawRoot = str_ireplace(array_keys($driveMap), array_values($driveMap), $rawRoot);
+            }
+
+            $normalizedRoot = str_replace('\\', '/', $rawRoot);
+            $root = rtrim($normalizedRoot, '/');
+
+            if (!is_dir($normalizedRoot) || !is_readable($normalizedRoot)) {
+                throw new \RuntimeException(
+                    "Local disk root not accessible: {$normalizedRoot} (configured: {$r->ddrm_root})"
+                );
             }
 
             return Storage::build([
