@@ -35,7 +35,9 @@ return [
     
     'pdf' => [
         'enabled' => true,
-        'binary'  => env('WKHTML_PDF_BINARY', '"C:\Program Files\wkhtmltopdf\bin\wkhtmltopdf.exe"'),
+        // On Windows, Snappy does not quote the binary path, so a path with
+        // spaces fails. Use the 8.3 short path (or install without spaces).
+        'binary'  => trim(env('WKHTML_PDF_BINARY', 'C:\PROGRA~1\wkhtmltopdf\bin\wkhtmltopdf.exe'), '"\''),
         'timeout' => false,
         'options' => [],
         'env'     => [],
@@ -43,7 +45,7 @@ return [
     
     'image' => [
         'enabled' => true,
-        'binary'  => env('WKHTML_IMG_BINARY', '"C:\Program Files\wkhtmltopdf\bin\wkhtmltoimage.exe"'),
+        'binary'  => trim(env('WKHTML_IMG_BINARY', 'C:\PROGRA~1\wkhtmltopdf\bin\wkhtmltoimage.exe'), '"\''),
         'timeout' => false,
         'options' => [],
         'env'     => [],
