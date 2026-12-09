@@ -123,9 +123,11 @@ final class ProcessFormSubmissionItem implements ShouldQueue
             return;
         }
 
+        $failure = $this->failureMessage($status, $result);
+
         if ($this->retryable($status)) {
-            if ($this->retry($item, 'HTTP ' . $status)) {
-                throw new \RuntimeException('Retryable CMS API failure HTTP ' . $status);
+            if ($this->retry($item, $failure)) {
+                throw new \RuntimeException('Retryable CMS API failure ' . $failure);
             }
             return;
         }
@@ -154,7 +156,7 @@ final class ProcessFormSubmissionItem implements ShouldQueue
             return;
         }
 
-        $this->finish($item, 'failed', null, 'HTTP ' . $status, null);
+        $this->finish($item, 'failed', null, $failure, null);
     }
 
     public function failed(\Throwable $e): void
@@ -327,13 +329,21 @@ final class ProcessFormSubmissionItem implements ShouldQueue
         $status = $response->getStatusCode();
 
         if (!$isDownload) {
-            return ['status_code' => $status];
+            return [
+                'status_code' => $status,
+                'error_detail' => $this->responseErrorDetail((string) $response->getBody()),
+            ];
         }
 
         if ($status < 200 || $status >= 300) {
+            $detail = null;
+            if (is_file((string) ($download['path'] ?? ''))) {
+                $detail = $this->responseErrorDetail((string) @file_get_contents($download['path']));
+            }
+
             $downloadService->discard($download);
 
-            return ['status_code' => $status];
+            return ['status_code' => $status, 'error_detail' => $detail];
         }
 
         $contentType = strtolower($response->getHeaderLine('Content-Type'));
@@ -353,6 +363,49 @@ final class ProcessFormSubmissionItem implements ShouldQueue
             ['status_code' => $status, 'is_download' => true],
             $downloadService->finalize($download, $response)
         );
+    }
+
+    /**
+     * Turn an API response body into a short, human readable reason so the
+     * submission item stores why it failed instead of only "HTTP 422".
+     */
+    private function responseErrorDetail(string $body): ?string
+    {
+        $body = trim($body);
+        if ($body === '') {
+            return null;
+        }
+
+        $decoded = json_decode($body, true);
+        if (is_array($decoded)) {
+            $parts = [];
+
+            if (isset($decoded['message']) && is_string($decoded['message']) && trim($decoded['message']) !== '') {
+                $parts[] = trim($decoded['message']);
+            }
+
+            if (isset($decoded['errors']) && is_array($decoded['errors'])) {
+                foreach ($decoded['errors'] as $field => $messages) {
+                    $messages = is_array($messages) ? implode(' ', array_map('strval', $messages)) : (string) $messages;
+                    $parts[] = $field . ': ' . $messages;
+                }
+            }
+
+            if ($parts !== []) {
+                $body = implode(' | ', $parts);
+            }
+        }
+
+        $body = trim((string) preg_replace('/\s+/', ' ', strip_tags($body)));
+
+        return $body === '' ? null : mb_substr($body, 0, 500);
+    }
+
+    private function failureMessage(int $status, array $result): string
+    {
+        $detail = trim((string) ($result['error_detail'] ?? ''));
+
+        return $detail === '' ? 'HTTP ' . $status : 'HTTP ' . $status . ': ' . $detail;
     }
 
     private function retry(FormSubmissionItem $item, string $error): bool
@@ -382,6 +435,15 @@ final class ProcessFormSubmissionItem implements ShouldQueue
         ?string $result,
         ?string $reference = null
     ): void {
+        if ($status === 'failed') {
+            logger()->warning('CMS form submission item failed', [
+                'submission_item_id' => (int) $item->id,
+                'submission_id' => (int) $item->submission_id,
+                'action_key' => (string) $item->action_key,
+                'error' => $error,
+            ]);
+        }
+
         $parent = DB::connection('sqlsrv_cms')->transaction(function () use ($item, $status, $delay, $error, $result, $reference) {
             $attributes = [
                 'status' => $status,
