@@ -240,21 +240,64 @@ class CirtenUpdateController extends BaseController
 
         foreach ($candidates as $candidate) {
             if ($candidate !== $storedPath && $storage->exists($candidate)) {
-                CircularTenMstr::where('CIRTEN_NO', $tenNo)->update([
-                    'CIRTEN_FILEPATH' => $candidate,
-                ]);
-
-                logger()->info('Cirten source path switched', [
-                    'ten' => $tenNo,
-                    'from' => $storedPath,
-                    'to' => $candidate,
-                ]);
-
-                return $candidate;
+                return $this->switchCirtenSource($tenNo, $storedPath, $candidate);
             }
         }
 
+        // Fallback: the PDF may not use exactly the same base name (for
+        // example it may be named after the IEI TEN). Look inside the folder.
+        $folder = pathinfo($storedPath, PATHINFO_DIRNAME);
+        $folderName = basename($folder);
+        $outerTen = explode(' ', $folderName)[0] ?? '';
+
+        try {
+            $files = $storage->files($folder);
+        } catch (\Throwable $e) {
+            $files = [];
+        }
+
+        $matches = array_values(array_filter($files, function ($file) use ($tenNo, $outerTen) {
+            if (strtolower(pathinfo($file, PATHINFO_EXTENSION)) !== 'pdf') {
+                return false;
+            }
+
+            $base = strtolower(pathinfo($file, PATHINFO_FILENAME));
+            $inner = strtolower($tenNo);
+            $outer = strtolower($outerTen);
+
+            return ($inner !== '' && str_contains($base, $inner))
+                || ($outer !== '' && str_contains($base, $outer));
+        }));
+
+        if (count($matches) === 1) {
+            return $this->switchCirtenSource($tenNo, $storedPath, $matches[0]);
+        }
+
+        logger()->warning('Cirten source not resolved', [
+            'ten' => $tenNo,
+            'stored' => $storedPath,
+            'root' => config("filesystems.disks.{$disk}.root"),
+            'folder' => $folder,
+            'files' => $files,
+            'matches' => $matches,
+        ]);
+
         return null;
+    }
+
+    private function switchCirtenSource(string $tenNo, string $from, string $to): string
+    {
+        CircularTenMstr::where('CIRTEN_NO', $tenNo)->update([
+            'CIRTEN_FILEPATH' => $to,
+        ]);
+
+        logger()->info('Cirten source path switched', [
+            'ten' => $tenNo,
+            'from' => $from,
+            'to' => $to,
+        ]);
+
+        return $to;
     }
 
     /**
@@ -281,7 +324,14 @@ class CirtenUpdateController extends BaseController
             $sourcePath = $this->resolveCirtenSourcePath($id, $cirtenMstr->CIRTEN_FILEPATH);
 
             if (empty($sourcePath)) {
-                $message = 'Missing: source file ' . ($cirtenMstr->CIRTEN_FILEPATH ?: '(CIRTEN_FILEPATH empty)');
+                $storedPath = $cirtenMstr->CIRTEN_FILEPATH;
+                $pdfCandidate = $storedPath ? preg_replace('/\.xlsx$/i', '.pdf', $storedPath) : null;
+
+                $message = 'Missing: source file ' . ($storedPath ?: '(CIRTEN_FILEPATH empty)');
+                if ($pdfCandidate && $pdfCandidate !== $storedPath) {
+                    $message .= ' (PDF fallback ' . $pdfCandidate . ' not found)';
+                }
+                $message = mb_substr($message, 0, 255);
 
                 CircularTenMstr::where('CIRTEN_NO', $id)->update([
                     'CIRTEN_STATUS' => $message,
