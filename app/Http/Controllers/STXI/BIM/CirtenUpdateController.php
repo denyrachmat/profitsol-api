@@ -64,11 +64,12 @@ class CirtenUpdateController extends BaseController
         $requestUsername = $this->normalizeTenUsername($request->input('username'));
 
         foreach ($request->data as $key => $value) {
-            $file = $value['path'] . '/' . $value['tenNum'] . '.xlsx';
+            // Prefer the PDF source; fall back to XLSX for older folders.
+            $file = $value['path'] . '/' . $value['tenNum'] . '.pdf';
             if (!Storage::disk('la_bim')->exists($file)) {
-                $pdfSource = $value['path'] . '/' . $value['tenNum'] . '.pdf';
-                if (Storage::disk('la_bim')->exists($pdfSource)) {
-                    $file = $pdfSource;
+                $xlsxSource = $value['path'] . '/' . $value['tenNum'] . '.xlsx';
+                if (Storage::disk('la_bim')->exists($xlsxSource)) {
+                    $file = $xlsxSource;
                 }
             }
 
@@ -216,7 +217,7 @@ class CirtenUpdateController extends BaseController
      */
     private function resolveCirtenSourcePath(string $tenNo, ?string $storedPath, string $disk = 'la_bim'): ?string
     {
-        return $this->resolveCirtenFile($tenNo, $storedPath, ['xlsx', 'pdf'], 'CIRTEN_FILEPATH', $disk);
+        return $this->resolveCirtenFile($tenNo, $storedPath, ['pdf', 'xlsx'], 'CIRTEN_FILEPATH', $disk, true);
     }
 
     private function resolveCirtenHtmlPath(string $tenNo, ?string $storedPath, string $disk = 'la_bim'): ?string
@@ -229,13 +230,32 @@ class CirtenUpdateController extends BaseController
         ?string $storedPath,
         array $extensions,
         string $column,
-        string $disk
+        string $disk,
+        bool $preferFirstExtension = false
     ): ?string {
         $storage = Storage::disk($disk);
         $extensions = array_map('strtolower', $extensions);
+        $preferredExtension = $extensions[0] ?? '';
 
         if (empty($storedPath)) {
             return null;
+        }
+
+        // Prefer the new PDF even when the old XLSX still exists.
+        if ($preferFirstExtension && $preferredExtension !== '') {
+            $storedBase = preg_replace('/\.[^.]+$/', '', $storedPath);
+            $preferred = $storedBase . '.' . $preferredExtension;
+            if ($preferred !== $storedPath && $storage->exists($preferred)) {
+                return $this->switchCirtenPath($tenNo, $column, $storedPath, $preferred);
+            }
+
+            $monthlessStored = preg_replace('#^(\d{4})/\d{1,2}/(.+)$#', '$1/$2', $storedPath);
+            if ($monthlessStored !== $storedPath) {
+                $monthlessPreferred = preg_replace('/\.[^.]+$/', '', $monthlessStored) . '.' . $preferredExtension;
+                if ($storage->exists($monthlessPreferred)) {
+                    return $this->switchCirtenPath($tenNo, $column, $storedPath, $monthlessPreferred);
+                }
+            }
         }
 
         if ($storage->exists($storedPath)) {
