@@ -24,7 +24,9 @@ class ImportCircularTen implements ToModel, WithEvents
 {
     use RegistersEventListeners;
 
-    public $data, $pdf, $dataForPDF, $tenNo, $tenEpsonNo, $options, $filepathExcel, $username, $emptyModelRows, $listCopiedFiles;
+    public $data, $pdf, $dataForPDF, $tenNo, $tenEpsonNo, $options, $filepathExcel, $username,
+        $emptyModelRows, $listCopiedFiles, $nowRows, $statusGetData, $getColsForStart,
+        $getRowsForModel, $htmlEpson, $tableBuild, $contentArray;
     /**
      * @param Collection $collection
      */
