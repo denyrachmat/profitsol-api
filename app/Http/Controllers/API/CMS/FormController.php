@@ -1259,6 +1259,76 @@ class FormController extends BaseController
      * code, so only the owning username is accepted. Header-supplied username is
      * not strong authentication.
      */
+    /**
+     * Stream an upload answer that is stored inline as a data URI.
+     *
+     * History rows expose uploads as a `file:cms/openFiles/{cfm_id}/{batch}`
+     * marker, so this route is the server-side counterpart of that marker.
+     */
+    public function openFiles($id, $batch)
+    {
+        $query = FormAnswerUserDet::query()
+            ->where('cfm_id', (int) $id)
+            ->where('cfaud_batch', (int) $batch)
+            ->where('cfm_val', 'like', 'data:%');
+
+        if (request()->filled('field')) {
+            $query->where('cfmd_id', (int) request()->input('field'));
+        }
+
+        $row = $query->orderBy('id')->first();
+
+        if ($row === null) {
+            return $this->handleError('File not found.', [], 404);
+        }
+
+        $parsed = $this->parseFilePayload((string) $row->cfm_val);
+
+        if ($parsed === null) {
+            return $this->handleError('Unable to read the stored file.', [], 422);
+        }
+
+        [$mime, $name, $binary] = $parsed;
+        $safeName = str_replace(['"', "\r", "\n"], '', basename($name));
+
+        return response($binary)
+            ->header('Content-Type', $mime !== '' ? $mime : 'application/octet-stream')
+            ->header('Content-Length', (string) strlen($binary))
+            ->header(
+                'Content-Disposition',
+                'attachment; filename="'.$safeName.'"; filename*=UTF-8\'\''.rawurlencode($safeName)
+            );
+    }
+
+    private function parseFilePayload(string $value): ?array
+    {
+        if (! preg_match('/^data:([^;,]*)((?:;[^,]*)?),(.*)$/s', $value, $match)) {
+            return null;
+        }
+
+        $mime = trim($match[1]);
+        $meta = $match[2];
+        $data = $match[3];
+
+        $binary = preg_match('/;base64/i', $meta)
+            ? base64_decode(rawurldecode($data), true)
+            : rawurldecode($data);
+
+        if ($binary === false) {
+            return null;
+        }
+
+        $name = 'download';
+        if (preg_match('/;filename=([^;]+)/i', $meta, $nameMatch)) {
+            $decoded = urldecode(trim($nameMatch[1]));
+            if ($decoded !== '') {
+                $name = $decoded;
+            }
+        }
+
+        return [$mime, $name, $binary];
+    }
+
     public function submissionStatus(Request $request, string $submissionKey)
     {
         if (!\Illuminate\Support\Str::isUlid($submissionKey)) {
@@ -4460,6 +4530,31 @@ PROMPT;
         if (!empty($request->headers)) {
             $headersArray = json_decode($request->headers, true);
         }
+        $headersArray = is_array($headersArray) ? $headersArray : [];
+
+        // API routes answer non-JSON requests with a redirect to the site root,
+        // which would otherwise be downloaded and saved as "<time>_response.bin".
+        // Advertise JSON (and the calling user) exactly like the queue engine does.
+        $hasHeader = function (string $name) use ($headersArray): bool {
+            foreach (array_keys($headersArray) as $key) {
+                if (strcasecmp((string) $key, $name) === 0) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        if (!$hasHeader('Accept')) {
+            $headersArray['Accept'] = 'application/json';
+        }
+        if (!$hasHeader('X-Requested-With')) {
+            $headersArray['X-Requested-With'] = 'XMLHttpRequest';
+        }
+        $apiUsername = trim((string) $request->input('username', ''));
+        if ($apiUsername !== '' && !$hasHeader('username')) {
+            $headersArray['username'] = $apiUsername;
+        }
         // Merge params from request if provided
         if (!empty($request->params)) {
             $dataAnswers = array_merge($dataAnswers, $request->params);
@@ -4533,6 +4628,18 @@ PROMPT;
                 // missing/unknown, sniff the downloaded file's magic bytes, then
                 // fall back to "bin" so it never masquerades as PDF.
                 $sinkPath = $options['sink'];
+
+                $responseContentType = strtolower($response->getHeaderLine('Content-Type'));
+
+                if (strpos($responseContentType, 'text/html') !== false) {
+                    @unlink($sinkPath);
+
+                    return [
+                        'status' => false,
+                        'message' => 'The API returned an HTML page instead of a file. Verify the API URL and request headers.',
+                        'status_code' => $response->getStatusCode(),
+                    ];
+                }
 
                 $remoteName = null;
                 $disposition = $response->getHeaderLine('Content-Disposition');

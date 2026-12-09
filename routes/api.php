@@ -318,6 +318,7 @@ Route::group(['prefix' => 'cms'], function () {
     Route::post('uploadImage', [MediaController::class, 'uploadImage']);
 
     Route::post('storeAnswers', [FormController::class, 'storeAnswers']);
+    Route::get('openFiles/{id}/{batch}/{field?}', [FormController::class, 'openFiles']);
     Route::get('drafts', [FormController::class, 'listDrafts']);
     Route::post('drafts', [FormController::class, 'saveDraft']);
     Route::delete('drafts/{draftId}', [FormController::class, 'deleteDraft']);
