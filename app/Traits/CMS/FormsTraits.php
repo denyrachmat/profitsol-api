@@ -14,6 +14,7 @@ use App\Models\PORTAL\PortalGencode;
 use App\Models\PORTAL\PortalApp;
 use App\Models\CMS\FormAnswerUserDet;
 use App\Models\CMS\FormSubmission;
+use App\Models\CMS\FormSubmissionArtifact;
 use App\Services\CMS\FormApprovalReconciler;
 use App\Support\SqlDialect;
 use Illuminate\Support\Facades\DB;
@@ -691,6 +692,7 @@ trait FormsTraits
                             $query->where('cfaud_batch', $batchID);
                         })
                         ->get([
+                            'id',
                             'cfm_id',
                             'cfaud_batch',
                             'submission_key',
@@ -700,13 +702,57 @@ trait FormsTraits
                             'failed_items',
                         ]);
 
+                    // Expose the latest combined artifact so a completed batch can
+                    // be downloaded from the history table without re-submitting.
+                    $artifactMap = [];
+                    if (
+                        $submissions->isNotEmpty()
+                        && Schema::connection('sqlsrv_cms')->hasTable('cms_form_submission_artifacts')
+                    ) {
+                        $artifacts = FormSubmissionArtifact::query()
+                            ->whereIn('submission_id', $submissions->pluck('id')->all())
+                            ->orderBy('id')
+                            ->get([
+                                'submission_id',
+                                'action_key',
+                                'status',
+                                'file_name',
+                                'file_path',
+                                'error',
+                            ]);
+
+                        foreach ($artifacts as $artifact) {
+                            $submissionId = (int) $artifact->submission_id;
+                            $current = $artifactMap[$submissionId] ?? null;
+                            $isBetter = $current === null
+                                || ($current['status'] !== 'success' && $artifact->status === 'success');
+
+                            if ($isBetter) {
+                                $artifactMap[$submissionId] = [
+                                    'action_key' => (string) $artifact->action_key,
+                                    'status' => (string) $artifact->status,
+                                    'file_name' => $artifact->file_name,
+                                    'file_path' => $artifact->file_path,
+                                    'error' => $artifact->error,
+                                ];
+                            }
+                        }
+                    }
+
                     foreach ($submissions as $submission) {
+                        $artifact = $artifactMap[(int) $submission->id] ?? [];
+
                         $submissionMap[(int) $submission->cfm_id . '|' . (int) $submission->cfaud_batch] = [
                             'submission_key' => $submission->submission_key,
                             'submission_status' => $submission->status,
                             'submission_total_items' => (int) $submission->total_items,
                             'submission_completed_items' => (int) $submission->completed_items,
                             'submission_failed_items' => (int) $submission->failed_items,
+                            'submission_artifact_action_key' => $artifact['action_key'] ?? null,
+                            'submission_artifact_status' => $artifact['status'] ?? null,
+                            'submission_artifact_file_name' => $artifact['file_name'] ?? null,
+                            'submission_artifact_file_path' => $artifact['file_path'] ?? null,
+                            'submission_artifact_error' => $artifact['error'] ?? null,
                         ];
                     }
                 }
@@ -721,6 +767,11 @@ trait FormsTraits
                     'submission_total_items' => 0,
                     'submission_completed_items' => 0,
                     'submission_failed_items' => 0,
+                    'submission_artifact_action_key' => null,
+                    'submission_artifact_status' => null,
+                    'submission_artifact_file_name' => null,
+                    'submission_artifact_file_path' => null,
+                    'submission_artifact_error' => null,
                 ]);
             }
             unset($historyRow);
