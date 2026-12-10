@@ -94,10 +94,17 @@ class YMIDeliveryScheduleCompController extends Controller
 
         // Read every matched spreadsheet into raw rows, separated by source
         // type and file:
-        //   $rows[<relative path>]   = rows of "DS Ex*" files
-        //   $listFC[<relative path>] = rows of "*Forecast*" files
+        //   $rows[<relative path>]        = rows of "DS Ex*" files
+        //   $listFC[<relative path>]      = rows of "*Forecast*" files
+        //   $listMonthlyFC[<relative path>] = rows of "{month}.xls" files
+        //
+        // The monthly files (JAN.xls, FEB.xls, ...) carry one column per working
+        // day (DayQtyNN). They replace the Forecast file as the quantity source
+        // whenever a folder contains them, so a Forecast file in the same
+        // folder is ignored to avoid counting the same quantities twice.
         $rows = [];
         $listFC = [];
+        $listMonthlyFC = [];
 
         $getItem = DB::connection('sqlsrv_mega_exim')->table('MITM_TBL')
             ->select(
@@ -124,10 +131,13 @@ class YMIDeliveryScheduleCompController extends Controller
             $fileName = basename($file);
             $isForecast = stripos($fileName, 'forecast') !== false; // "STX Forecast*"
             $isDS = stripos($fileName, 'ds ex') !== false;          // "DS Ex*" / "DS Excel*"
+            $monthNumber = $this->monthFromMonthlyFilename($fileName); // "JAN.xls" .. "DEC.xls"
+            $isMonthly = $monthNumber !== null;
 
-            // Only Forecast and DS Excel files are consumed; ignore anything else.
-            if (!$isForecast && !$isDS) {
-                logger()->warning('YMIDeliveryScheduleCompController skipped non DS/Forecast file ' . $file);
+            // Only Forecast, monthly and DS Excel files are consumed; ignore
+            // anything else.
+            if (!$isForecast && !$isDS && !$isMonthly) {
+                logger()->warning('YMIDeliveryScheduleCompController skipped non DS/Forecast/monthly file ' . $file);
                 continue;
             }
 
@@ -156,7 +166,7 @@ class YMIDeliveryScheduleCompController extends Controller
             }
 
             // Build a row keyed by the master item matching the raw cell value.
-            $buildRow = function (string $itemCode, ?float $qty, ?string $indicatedDate, array $fcMonths) use ($itemMap, $mrpDate) {
+            $buildRow = function (string $itemCode, ?float $qty, ?string $indicatedDate, array $fcMonths, array $fcPeriods = []) use ($itemMap, $mrpDate) {
                 $dataItem = $itemMap[$itemCode] ?? null;
 
                 return [
@@ -171,10 +181,25 @@ class YMIDeliveryScheduleCompController extends Controller
                     'qty' => $qty,
                     'indicated_date' => $indicatedDate,
                     'fc_months' => $fcMonths,
+                    'fc_periods' => $fcPeriods,
                 ];
             };
 
-            if ($isForecast) {
+            if ($isMonthly) {
+                // "{month}.xls" is named after the delivery month only. Anchor
+                // its year on the folder's MRP date: a month before the folder
+                // month belongs to the following year (a folder dated 07 Dec
+                // 2026 holds FEB.xls = February 2027).
+                $year = $this->resolveMonthlyFileYear($mrpDate, $monthNumber);
+
+                $fileRowsMonthly = [];
+                foreach ($this->extractMonthlyForecastRows($sheets, $year, $monthNumber) as $parsed) {
+                    $fileRowsMonthly[] = $buildRow($parsed['item'], null, null, [], $parsed['fc_periods']);
+                }
+                if (!empty($fileRowsMonthly)) {
+                    $listMonthlyFC[$file] = $fileRowsMonthly;
+                }
+            } elseif ($isForecast) {
                 $fileRows = [];
                 foreach ($this->extractForecastRows($sheets) as $parsed) {
                     $fileRows[] = $buildRow($parsed['item'], null, null, $parsed['fc_months']);
@@ -194,11 +219,34 @@ class YMIDeliveryScheduleCompController extends Controller
         }
 
 
+        // Monthly files supersede the Forecast file in the same directory. The
+        // Forecast rows are dropped only when at least one monthly file in that
+        // directory was read successfully, so a broken monthly file still falls
+        // back to the legacy Forecast source.
+        if (!empty($listMonthlyFC)) {
+            $monthlyDirectories = [];
+            foreach (array_keys($listMonthlyFC) as $monthlyFile) {
+                $monthlyDirectories[$this->normalizeDirectory(dirname($monthlyFile))] = true;
+            }
+
+            foreach (array_keys($listFC) as $forecastFile) {
+                if ($this->isUnderMonthlyFolder($forecastFile, $monthlyDirectories)) {
+                    unset($listFC[$forecastFile]);
+                }
+            }
+        }
+
         // A period folder often holds several Forecast files (originals plus
         // revisions such as "(NEW) ..._20250612.xlsx"). Summing them all
         // double-counts, so merge per MRP date: the latest-dated file wins on
         // overlapping items, and items seen only in older files are kept.
         $listFC = $this->mergeForecastPerMrpDate($listFC);
+
+        // Every "{month}.xls" in a folder contributes one month to the same
+        // item, so they are combined per MRP date instead of de-duplicated.
+        if (!empty($listMonthlyFC)) {
+            $listFC = array_merge($listFC, $this->mergeMonthlyForecastPerMrpDate($listMonthlyFC));
+        }
 
         logger()->info('YMIDeliveryScheduleCompController export completed', [
             'files' => count($matchedFiles),
@@ -339,6 +387,263 @@ class YMIDeliveryScheduleCompController extends Controller
         }
 
         return $out;
+    }
+
+    /**
+     * Month number (1-12) when the filename is exactly a month name plus an
+     * Excel extension, e.g. "JAN.xls", "Feb.xlsx" or "SEPT.xls". Returns null
+     * for anything else, including "DS EXCEL.xls" and
+     * "STX Forecast data_20261208.xlsx".
+     */
+    private function monthFromMonthlyFilename(string $fileName): ?int
+    {
+        if (!preg_match('/^([A-Za-z]{2,9})\.(xls|xlsx)$/i', trim($fileName), $m)) {
+            return null;
+        }
+
+        return $this->monthNumber($m[1]);
+    }
+
+    /**
+     * True when the file shares a directory with a monthly file, sits below
+     * one, or is above one (so its Forecast file is superseded).
+     *
+     * @param array<string, bool> $monthlyDirectories
+     */
+    private function isUnderMonthlyFolder(string $file, array $monthlyDirectories): bool
+    {
+        if (empty($monthlyDirectories)) {
+            return false;
+        }
+
+        $directory = $this->normalizeDirectory(dirname($file));
+
+        foreach (array_keys($monthlyDirectories) as $monthlyDirectory) {
+            if (
+                $directory === $monthlyDirectory
+                || strpos($directory, $monthlyDirectory . '/') === 0
+                || strpos($monthlyDirectory, $directory . '/') === 0
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Normalise a relative directory to forward slashes without leading,
+     * trailing or "." segments.
+     */
+    private function normalizeDirectory(string $directory): string
+    {
+        $directory = trim(str_replace('\\', '/', $directory), '/');
+
+        if ($directory === '.') {
+            return '';
+        }
+
+        return $directory;
+    }
+
+    /**
+     * Year of a "{month}.xls" file, anchored on the folder's MRP date. A month
+     * before the folder month rolls over to the following year, so FEB.xls in
+     * a 07 Dec 2026 folder is February 2027 while DEC.xls is December 2026.
+     */
+    private function resolveMonthlyFileYear(?string $mrpDate, int $month): int
+    {
+        $anchor = $mrpDate !== null ? $mrpDate : date('Y-m-d');
+        $year = (int) substr($anchor, 0, 4);
+        $anchorMonth = (int) substr($anchor, 5, 2);
+
+        if ($year < 2000 || $anchorMonth < 1 || $anchorMonth > 12) {
+            return (int) date('Y');
+        }
+
+        return $month < $anchorMonth ? $year + 1 : $year;
+    }
+
+    /**
+     * Extract the daily quantities of a "{month}.xls" file and aggregate them
+     * into its two semi-monthly buckets: days 1-15 go to the "1 <Mon>" column
+     * and days 16 onwards to the "16 <Mon>" column.
+     *
+     * The DayQtyNN columns follow the month's working days (Monday-Friday), so
+     * DayQty06 of February 2027 is 8 February (1, 2, 3, 4, 5, 8).
+     *
+     * @return array<int, array{item: string, fc_periods: array<string, float>}>
+     */
+    private function extractMonthlyForecastRows(array $sheets, int $year, int $month): array
+    {
+        $workingDays = $this->workingDayDates($year, $month);
+        $firstAnchor = sprintf('%04d-%02d-01', $year, $month);
+        $secondAnchor = sprintf('%04d-%02d-16', $year, $month);
+
+        $out = [];
+
+        foreach ($sheets as $grid) {
+            if (empty($grid)) {
+                continue;
+            }
+
+            // The header is the row that has both "ItemNo" and DayQtyNN cells.
+            $headerRow = null;
+            $itemCol = null;
+            $dayCols = [];
+            foreach ($grid as $r => $row) {
+                $candidateItem = null;
+                $candidateDays = [];
+                foreach ($row as $c => $v) {
+                    $name = trim((string) $v);
+                    if (strtolower($name) === 'itemno') {
+                        $candidateItem = $c;
+                    }
+                    if (preg_match('/^day\s*qty\s*0*(\d{1,2})$/i', $name, $m)) {
+                        $candidateDays[(int) $m[1]] = $c;
+                    }
+                }
+
+                if ($candidateItem !== null && !empty($candidateDays)) {
+                    $headerRow = $r;
+                    $itemCol = $candidateItem;
+                    $dayCols = $candidateDays;
+                    break;
+                }
+            }
+
+            if ($headerRow === null) {
+                continue;
+            }
+
+            foreach ($grid as $r => $row) {
+                if ($r <= $headerRow) {
+                    continue;
+                }
+
+                $item = $row[$itemCol] ?? null;
+                $item = is_string($item) ? trim($item) : $item;
+                if ($item === null || $item === '' || $item === ' ') {
+                    continue;
+                }
+
+                $periods = [$firstAnchor => 0.0, $secondAnchor => 0.0];
+                foreach ($dayCols as $dayNumber => $col) {
+                    $qty = $this->toNumber($row[$col] ?? null);
+                    if ($qty === null) {
+                        continue;
+                    }
+
+                    $date = $workingDays[$dayNumber] ?? null;
+                    if ($date === null) {
+                        continue;
+                    }
+
+                    $anchor = $this->semiMonthlyAnchor($date);
+                    $periods[$anchor] = ($periods[$anchor] ?? 0) + $qty;
+                }
+
+                $key = (string) $item;
+                if (!isset($out[$key])) {
+                    $out[$key] = ['item' => $key, 'fc_periods' => $periods];
+                    continue;
+                }
+
+                foreach ($periods as $anchor => $qty) {
+                    $out[$key]['fc_periods'][$anchor] = ($out[$key]['fc_periods'][$anchor] ?? 0) + $qty;
+                }
+            }
+        }
+
+        return array_values($out);
+    }
+
+    /**
+     * Map working-day sequence numbers to dates: 1 => first Monday-Friday of
+     * the month, 2 => the next one, and so on (Saturday and Sunday skipped).
+     *
+     * @return array<int, string> day number => Y-m-d
+     */
+    private function workingDayDates(int $year, int $month): array
+    {
+        $dates = [];
+        $cursor = \DateTimeImmutable::createFromFormat('!Y-n-j', sprintf('%04d-%d-1', $year, $month));
+        if ($cursor === false) {
+            return $dates;
+        }
+
+        $sequence = 0;
+        while ((int) $cursor->format('n') === $month && (int) $cursor->format('Y') === $year) {
+            if ((int) $cursor->format('N') <= 5) {
+                $sequence++;
+                $dates[$sequence] = $cursor->format('Y-m-d');
+            }
+            $cursor = $cursor->modify('+1 day');
+        }
+
+        return $dates;
+    }
+
+    /**
+     * Semi-monthly bucket anchor for a date: the 1st for days 1-15, the 16th
+     * for the rest of the month.
+     */
+    private function semiMonthlyAnchor(string $date): string
+    {
+        $day = (int) substr($date, 8, 2);
+
+        return substr($date, 0, 8) . ($day <= 15 ? '01' : '16');
+    }
+
+    /**
+     * Combine the rows of every "{month}.xls" in the same MRP-date group: each
+     * file contributes a different month, so per-item quantities are summed
+     * across the files instead of one file winning.
+     *
+     * @param array<string, array<int, array>> $listMonthlyFC file path => rows
+     * @return array<string, array<int, array>>
+     */
+    private function mergeMonthlyForecastPerMrpDate(array $listMonthlyFC): array
+    {
+        $byDate = [];
+
+        foreach ($listMonthlyFC as $file => $fileRows) {
+            if (empty($fileRows)) {
+                continue;
+            }
+
+            $mrpDate = $fileRows[0]['mrp_date'] ?? null;
+            $byDate[$mrpDate ?? ('file:' . $file)][] = $fileRows;
+        }
+
+        $merged = [];
+
+        foreach ($byDate as $groupKey => $fileGroups) {
+            $items = [];
+
+            foreach ($fileGroups as $fileRows) {
+                foreach ($fileRows as $row) {
+                    $itemKey = (string) ($row['item_stxi'] ?? $row['item_yeid'] ?? '');
+                    if ($itemKey === '') {
+                        continue;
+                    }
+
+                    if (!isset($items[$itemKey])) {
+                        $items[$itemKey] = $row;
+                        continue;
+                    }
+
+                    foreach (($row['fc_periods'] ?? []) as $anchor => $qty) {
+                        $items[$itemKey]['fc_periods'][$anchor] =
+                            ($items[$itemKey]['fc_periods'][$anchor] ?? 0) + $qty;
+                    }
+                }
+            }
+
+            $merged['monthly:' . $groupKey] = array_values($items);
+        }
+
+        return $merged;
     }
 
     /**
@@ -594,6 +899,13 @@ class YMIDeliveryScheduleCompController extends Controller
     private function fileMatches(string $name, array $namePatterns, array $extensions): bool
     {
         $base = basename($name);
+
+        // "{month}.xls" files are the forecast quantity source, so they are
+        // always collected even when the caller narrows the patterns to the
+        // legacy "STX Forecast*" / "DS Ex*" names or to *.xlsx.
+        if ($this->monthFromMonthlyFilename($base) !== null) {
+            return true;
+        }
 
         if (!empty($extensions)) {
             $extension = strtolower(pathinfo($base, PATHINFO_EXTENSION));

@@ -33,7 +33,8 @@ class ExportDeliveryScheduleComp implements FromCollection, WithHeadings, WithEv
     protected $context;
 
     /**
-     * Rows read from the "Forecast" files (grouped per file).
+     * Rows read from the forecast source files: the "Forecast" workbook or the
+     * "{month}.xls" DayQty files (grouped per file).
      *
      * @var array
      */
@@ -274,6 +275,12 @@ class ExportDeliveryScheduleComp implements FromCollection, WithHeadings, WithEv
                     $dates[] = $first;
                 }
             }
+            // Monthly "DayQty" sources are bucketed per semi-monthly period.
+            foreach (array_keys($row['fc_periods'] ?? []) as $period) {
+                if (preg_match('/^20\d{2}-\d{2}-\d{2}$/', (string) $period) === 1) {
+                    $dates[] = $period;
+                }
+            }
         }
 
         foreach ($this->flattenRows($this->listDS) as $row) {
@@ -391,6 +398,23 @@ class ExportDeliveryScheduleComp implements FromCollection, WithHeadings, WithEv
                     continue;
                 }
                 $bucket = $this->resolveMrpBucket($first, $buckets);
+                if ($bucket === null) {
+                    continue;
+                }
+
+                $qty = (float) $qty;
+                $items[$key]['fc'][$bucket] = ($items[$key]['fc'][$bucket] ?? 0) + $qty;
+                $items[$key]['fc_total'] += $qty;
+            }
+
+            // Monthly "DayQty" sources: the value already sits on its period
+            // anchor ("Y-m-01" or "Y-m-16"), so bucketing by that date keeps
+            // days 1-15 in the first half and 16-end in the second half.
+            foreach (($row['fc_periods'] ?? []) as $period => $qty) {
+                if (preg_match('/^20\d{2}-\d{2}-\d{2}$/', (string) $period) !== 1) {
+                    continue;
+                }
+                $bucket = $this->resolveMrpBucket($period, $buckets);
                 if ($bucket === null) {
                     continue;
                 }
