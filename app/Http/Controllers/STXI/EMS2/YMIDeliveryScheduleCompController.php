@@ -106,6 +106,64 @@ class YMIDeliveryScheduleCompController extends Controller
         $listFC = [];
         $listMonthlyFC = [];
 
+        // Pick one monthly file per MRP date + month. Some folders hold more
+        // than one revision of the same month (e.g. "AUG'26.xls" and
+        // "AUG'26 use this.xlsx", or a "PER MONTH/AUG.xlsx" copy), so summing
+        // all of them would double-count. Prefer the copy in "YEID DATA", then
+        // the newest file.
+        $monthlyCandidates = [];
+        foreach ($matchedFiles as $file) {
+            $info = $this->monthlyFileInfo(basename($file));
+            if ($info === null) {
+                continue;
+            }
+
+            $mrpDate = $this->resolveDateFromPath($file);
+            $year = $info['year'] ?? $this->resolveMonthlyFileYear($mrpDate, $info['month']);
+            $group = $mrpDate ?? $this->normalizeDirectory(dirname($file));
+            $key = $group . '|' . sprintf('%04d-%02d', $year, $info['month']);
+
+            // Prefer a clean "AUG.xls" over "AUG'26.xls" over
+            // "AUG'26 use this.xlsx" when several revisions share a month.
+            $baseName = basename($file);
+            if (preg_match('/^[A-Za-z]{3,9}\.(xls|xlsx)$/i', $baseName)) {
+                $nameRank = 3;
+            } elseif (preg_match('/^[A-Za-z]{3,9}[^A-Za-z0-9]?\d{2,4}\.(xls|xlsx)$/i', $baseName)) {
+                $nameRank = 2;
+            } else {
+                $nameRank = 1;
+            }
+
+            $monthlyCandidates[$key][] = [
+                'file' => $file,
+                'year' => $year,
+                'month' => $info['month'],
+                'mtime' => (int) (@filemtime($disk->path($file)) ?: 0),
+                'name_rank' => $nameRank,
+                'yeid_data' => stripos(str_replace('\\', '/', dirname($file)), 'YEID DATA') !== false,
+            ];
+        }
+
+        $monthlySelections = [];
+        foreach ($monthlyCandidates as $candidates) {
+            usort($candidates, function (array $a, array $b) {
+                if ($a['yeid_data'] !== $b['yeid_data']) {
+                    return $b['yeid_data'] <=> $a['yeid_data'];
+                }
+                if ($a['name_rank'] !== $b['name_rank']) {
+                    return $b['name_rank'] <=> $a['name_rank'];
+                }
+                if ($a['mtime'] !== $b['mtime']) {
+                    return $b['mtime'] <=> $a['mtime'];
+                }
+
+                return strcmp(basename($a['file']), basename($b['file']));
+            });
+
+            $chosen = array_shift($candidates);
+            $monthlySelections[$chosen['file']] = $chosen;
+        }
+
         $getItem = DB::connection('sqlsrv_mega_exim')->table('MITM_TBL')
             ->select(
                 'MITM_ITMCD',
@@ -131,13 +189,21 @@ class YMIDeliveryScheduleCompController extends Controller
             $fileName = basename($file);
             $isForecast = stripos($fileName, 'forecast') !== false; // "STX Forecast*"
             $isDS = stripos($fileName, 'ds ex') !== false;          // "DS Ex*" / "DS Excel*"
-            $monthNumber = $this->monthFromMonthlyFilename($fileName); // "JAN.xls" .. "DEC.xls"
-            $isMonthly = $monthNumber !== null;
+
+            // Only the monthly files selected above are consumed; a duplicate
+            // revision of the same month is skipped.
+            $monthlyInfo = $monthlySelections[$file] ?? null;
+            $isMonthly = $monthlyInfo !== null;
+            $isMonthlyCandidate = $this->monthFromMonthlyFilename($fileName) !== null;
 
             // Only Forecast, monthly and DS Excel files are consumed; ignore
             // anything else.
-            if (!$isForecast && !$isDS && !$isMonthly) {
+            if (!$isForecast && !$isDS && !$isMonthlyCandidate) {
                 logger()->warning('YMIDeliveryScheduleCompController skipped non DS/Forecast/monthly file ' . $file);
+                continue;
+            }
+
+            if ($isMonthlyCandidate && !$isMonthly) {
                 continue;
             }
 
@@ -186,11 +252,13 @@ class YMIDeliveryScheduleCompController extends Controller
             };
 
             if ($isMonthly) {
-                // "{month}.xls" is named after the delivery month only. Anchor
-                // its year on the folder's MRP date: a month before the folder
-                // month belongs to the following year (a folder dated 07 Dec
-                // 2026 holds FEB.xls = February 2027).
-                $year = $this->resolveMonthlyFileYear($mrpDate, $monthNumber);
+                // The year comes from the filename when it carries one
+                // ("DEC'26.xls", "JAN'27.xls"); otherwise it is anchored on the
+                // folder's MRP date, where a month before the folder month
+                // belongs to the following year (a folder dated 07 Dec 2026
+                // holds FEB.xls = February 2027).
+                $year = $monthlyInfo['year'];
+                $monthNumber = $monthlyInfo['month'];
 
                 $fileRowsMonthly = [];
                 foreach ($this->extractMonthlyForecastRows($sheets, $year, $monthNumber) as $parsed) {
@@ -390,18 +458,41 @@ class YMIDeliveryScheduleCompController extends Controller
     }
 
     /**
-     * Month number (1-12) when the filename is exactly a month name plus an
-     * Excel extension, e.g. "JAN.xls", "Feb.xlsx" or "SEPT.xls". Returns null
-     * for anything else, including "DS EXCEL.xls" and
-     * "STX Forecast data_20261208.xlsx".
+     * Parse a monthly DayQty filename into its month and optional explicit
+     * year. Accepted shapes include "JAN.xls", "DEC'26.xls", "JAN'27.xls",
+     * "AUG'26 use this.xlsx" and "MAR-26 STX 060226.xls".
+     *
+     * Returns null for anything else, including "DS EXCEL.xls",
+     * "STX Forecast data_20261208.xlsx" and numbered copies such as
+     * "01. DEC 2026 (MRP 20 NOV 2026).xlsx" (the canonical source lives in the
+     * "YEID DATA" folder).
+     *
+     * @return array{month: int, year: ?int}|null
      */
-    private function monthFromMonthlyFilename(string $fileName): ?int
+    private function monthlyFileInfo(string $fileName): ?array
     {
-        if (!preg_match('/^([A-Za-z]{2,9})\.(xls|xlsx)$/i', trim($fileName), $m)) {
+        if (!preg_match('/^([A-Za-z]{3,9})(?:[^A-Za-z0-9]?(\d{2}|\d{4}))?(?:\s.*)?\.(xls|xlsx)$/i', trim($fileName), $m)) {
             return null;
         }
 
-        return $this->monthNumber($m[1]);
+        $month = $this->monthNumber($m[1]);
+        if ($month === null) {
+            return null;
+        }
+
+        $year = !empty($m[2]) ? $this->expandYear((int) $m[2]) : null;
+
+        return ['month' => $month, 'year' => $year];
+    }
+
+    /**
+     * Month number (1-12) of a monthly file, or null when it is not one.
+     */
+    private function monthFromMonthlyFilename(string $fileName): ?int
+    {
+        $info = $this->monthlyFileInfo($fileName);
+
+        return $info['month'] ?? null;
     }
 
     /**
