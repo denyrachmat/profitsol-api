@@ -25,6 +25,7 @@ use App\Models\CMS\FormShareDet;
 use App\Models\CMS\FormAMSMapDet;
 use App\Models\CMS\FormSubmission;
 use App\Models\CMS\FormSubmissionItem;
+use App\Models\CMS\FormSubmissionArtifact;
 use App\Models\TICKETING\Ticket;
 use App\Services\CMS\FormApprovalReconciler;
 use App\Services\TICKETING\TicketService;
@@ -811,15 +812,37 @@ class FormController extends BaseController
         // dispatched until AMS reports the approval result. Editing an
         // already-approved record re-runs the approval workflow, unless the
         // form configures edit-mode approval as "none".
-        $isEditSubmission = $request->has('batch_id') && !empty($request->batch_id);        $editApprovalMode = strtolower(trim((string) ($checkSetup['approvalEditMode'] ?? '')));
+        $isEditSubmission = $request->has('batch_id') && !empty($request->batch_id);
+        $editApprovalMode = strtolower(trim((string) ($checkSetup['approvalEditMode'] ?? '')));
         $approvalSkippedOnEdit = $isEditSubmission && $editApprovalMode === 'none';
         $holdForApproval = ((int) ($checkSetup['isApproval'] ?? 0) === 1)
             && !$approvalSkippedOnEdit
             && !($isBulk && $bulkMode === 'skip');
         $awaitingSubmissionIds = [];
 
+        // Editing a completed submission is an explicit "run it again" action:
+        // the target API is not idempotent, so the previous run's items must not
+        // be reused. Without this, re-submitting the same folder list (or only
+        // changing inc/dec/bg) finds the old successful items by idempotency key
+        // and silently dispatches nothing.
+        if ($isEditSubmission) {
+            $editParent = FormSubmission::query()
+                ->where('cfm_id', (int) $request->id)
+                ->where('username', $username)
+                ->where('cfaud_batch', (int) $nextID)
+                ->first();
+
+            if ($editParent !== null && $editParent->status === FormSubmission::STATUS_PROCESSING) {
+                return $this->handleError(
+                    'This submission is still processing. Please wait for it to finish before editing and resubmitting.',
+                    [],
+                    422
+                );
+            }
+        }
+
         try {
-            DB::connection('sqlsrv_cms')->transaction(function () use (&$hasil, &$batchAnswers, &$dispatchCandidates, &$syncCandidates, &$submissionSummaries, &$hasQueueItems, &$persistenceFailure, &$awaitingSubmissionIds, $holdForApproval, $ans, $isMultipleMode, $nextID, $request, $checkSetup, $username) {
+            DB::connection('sqlsrv_cms')->transaction(function () use (&$hasil, &$batchAnswers, &$dispatchCandidates, &$syncCandidates, &$submissionSummaries, &$hasQueueItems, &$persistenceFailure, &$awaitingSubmissionIds, $holdForApproval, $ans, $isMultipleMode, $nextID, $request, $checkSetup, $username, $isEditSubmission) {
                 foreach ($ans as $rowIdx => $rowAnswers) {
                     if (!is_array($rowAnswers)) continue;
 
@@ -865,6 +888,36 @@ class FormController extends BaseController
 
                     if (($plan['engine'] ?? null) !== 'cms') {
                         continue;
+                    }
+
+                    // Edit/resubmit: drop the previous run of this batch (items
+                    // and combined artifact) so the persisted plan creates fresh
+                    // rows and actually dispatches again.
+                    if ($isEditSubmission) {
+                        $editParent = FormSubmission::query()
+                            ->where('cfm_id', (int) $request->id)
+                            ->where('username', $username)
+                            ->where('cfaud_batch', (int) $batchId)
+                            ->first();
+
+                        if ($editParent !== null) {
+                            FormSubmissionArtifact::query()
+                                ->where('submission_id', $editParent->id)
+                                ->delete();
+                            FormSubmissionItem::query()
+                                ->where('submission_id', $editParent->id)
+                                ->delete();
+
+                            $editParent->update([
+                                'status' => FormSubmission::STATUS_PENDING,
+                                'total_items' => 0,
+                                'completed_items' => 0,
+                                'failed_items' => 0,
+                                'started_at' => null,
+                                'completed_at' => null,
+                                'last_error' => null,
+                            ]);
+                        }
                     }
 
                     try {
