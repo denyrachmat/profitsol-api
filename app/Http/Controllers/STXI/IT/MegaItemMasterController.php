@@ -22,6 +22,6 @@ class MegaItemMasterController extends Controller
             }
         }
 
-        return response()->json($data);
+        return response()->json($data->get());
     }
 }
