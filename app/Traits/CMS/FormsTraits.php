@@ -12,6 +12,7 @@ use App\Models\CMS\FormLogicsDet;
 use App\Models\MRS\MRSReportMstr;
 use App\Models\PORTAL\PortalGencode;
 use App\Models\PORTAL\PortalApp;
+use App\Models\PORTAL\PortalRoleAppMap;
 use App\Models\CMS\FormAnswerUserDet;
 use App\Models\CMS\FormSubmission;
 use App\Models\CMS\FormSubmissionArtifact;
@@ -72,6 +73,20 @@ trait FormsTraits
             }
             $menuApp = PortalApp::where('am_app_code', 'FRM-' . $value['id'])->first();
 
+            // Main-menu forms store access on the app's role mapping, not on
+            // per-user share rows. Read the roles from there so reopening the
+            // share dialog shows the actual selected roles.
+            $menuRoleList = [];
+            if ($menuApp) {
+                $menuRoleList = PortalRoleAppMap::where('am_app_id', $menuApp->am_app_code)
+                    ->pluck('rm_role_id')
+                    ->filter(fn ($roleId) => $roleId !== null && $roleId !== '')
+                    ->map(fn ($roleId) => (int) $roleId)
+                    ->unique()
+                    ->values()
+                    ->all();
+            }
+
             // If the form is a quiz, get the setup from the quiz setup table
             if ($value['cfmt_quiz_flag'] == 1) {
                 $setupTraining = !empty($value['quiz_setup'])
@@ -127,10 +142,10 @@ trait FormsTraits
                 'share' => (clone $shared)->pluck('cfsd_to'),
                 'setupTraining' => $setupTrainingRes,
                 'shareFormsIsMainMenu' => $menuApp ? true : (count((clone $shared)) > 0 && (clone $shared)[0]->cfsd_is_menu == 1 ? true : false),
-                'shareFormsIsRoles' => count((clone $shared)) > 0 && !empty((clone $shared)[0]->cfsd_role_id) ? true : (!empty($roleList) ? true : false),
+                'shareFormsIsRoles' => !empty($menuRoleList) || !empty($roleList) || (count((clone $shared)) > 0 && !empty((clone $shared)[0]->cfsd_role_id)),
                 'selectedSharedMenu' => $menuApp ? ($menuApp->am_app_parent ?? '') : (count((clone $shared)) > 0 && isset((clone $shared)[0]->am_app_parent) ? (clone $shared)[0]->am_app_parent : ''),
                 'shareFormsMenuIcon' => $menuApp ? ($menuApp->am_app_icon ?? '') : (count((clone $shared)) > 0 && isset((clone $shared)[0]->am_app_icon) ? (clone $shared)[0]->am_app_icon : ''),
-                'shareFormsRoleID' => !empty($roleList) ? array_values($roleList) : (count((clone $shared)) > 0 && !empty((clone $shared)[0]->cfsd_role_id) ? array_values($roleList) : ''),
+                'shareFormsRoleID' => !empty($menuRoleList) ? $menuRoleList : (!empty($roleList) ? array_values($roleList) : []),
                 'connectedMRS' => $this->getConnectedMRS((string) $value['id']),
                 'created_at' => $value['created_at'],
                 'tags' => $value['tags'] ?? [],

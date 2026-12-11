@@ -475,18 +475,37 @@ class FormController extends BaseController
                 'am_local_form' => 1
             ]);
 
+            $menuCode = $request->selectedSharedMenu ?: null;
+            $ancestorApps = [];
+            $cursorCode = $menuCode;
+            $guard = 0;
+            while (!empty($cursorCode) && $guard < 20) {
+                $cursor = PortalApp::where('am_app_code', $cursorCode)->first();
+                if (!$cursor) {
+                    break;
+                }
+                $ancestorApps[] = $cursor;
+                $cursorCode = $cursor->am_app_parent;
+                $guard++;
+            }
+
             foreach ($roleIdsForMenu as $rid) {
-                if (!empty($request->selectedSharedMenu)) {
+                // Preserve the real menu hierarchy for every ancestor. The old
+                // code forced the selected menu to am_app_parent = null, which
+                // flattened that app in the role's tree and scrambled its
+                // mappings.
+                foreach ($ancestorApps as $ancestor) {
                     PortalRoleAppMap::updateOrCreate([
                         'rm_role_id' => $rid,
-                        'am_app_id' => $request->selectedSharedMenu,
+                        'am_app_id' => $ancestor->am_app_code,
                     ], [
                         'u_username' => $request->header('username'),
                         'rm_role_id' => $rid,
-                        'am_app_id' => $request->selectedSharedMenu,
-                        'am_app_parent' => null
+                        'am_app_id' => $ancestor->am_app_code,
+                        'am_app_parent' => $ancestor->am_app_parent
                     ]);
                 }
+
                 PortalRoleAppMap::updateOrCreate([
                     'rm_role_id' => $rid,
                     'am_app_id' => $appInsert->am_app_code,
@@ -494,8 +513,17 @@ class FormController extends BaseController
                     'u_username' => $request->header('username'),
                     'rm_role_id' => $rid,
                     'am_app_id' => $appInsert->am_app_code,
-                    'am_app_parent' => $request->selectedSharedMenu
+                    'am_app_parent' => $menuCode
                 ]);
+            }
+
+            // Saving the share dialog is authoritative for this form's app:
+            // roles that are no longer selected must lose access instead of
+            // accumulating stale mappings.
+            if (!empty($roleIdsForMenu)) {
+                PortalRoleAppMap::where('am_app_id', $appInsert->am_app_code)
+                    ->whereNotIn('rm_role_id', $roleIdsForMenu)
+                    ->delete();
             }
             if (!FormShareDet::where('cfsd_gen_link', $randomString)->exists()) {
                 FormShareDet::updateOrCreate([
