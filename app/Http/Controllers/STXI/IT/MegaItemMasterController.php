@@ -12,7 +12,7 @@ class MegaItemMasterController extends Controller
         $search = $request->input('filter');
         $data = \DB::connection('sqlsrv_mega_' . $conn)->table('MITM_TBL');
 
-        if ($request->filter->count() > 0) {
+        if ($request->input('filter') && $request->input('filter')->count() > 0) {
             foreach ($request->filter as $key => $value) {
                 if ($key == 'MITM_ITEMCODE') {
                     $data->where($key, 'like', '%' . $value . '%');
