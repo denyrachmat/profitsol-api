@@ -4757,9 +4757,17 @@ PROMPT;
     private function resolveApiParamValue(array $valueParam, array $source)
     {
         $formId = $valueParam['form_id'] ?? null;
-        $value = ($formId !== null && isset($source[$formId]))
-            ? $source[$formId]
-            : ($valueParam['default_value'] ?? $valueParam['param_default'] ?? null);
+        $default = $valueParam['default_value'] ?? $valueParam['param_default'] ?? null;
+
+        $bound = $formId !== null && isset($source[$formId]) ? $source[$formId] : null;
+
+        // A bound field the user left blank should still use the configured
+        // default (bound fields are not always required).
+        $isBlank = $bound === null
+            || (is_string($bound) && trim($bound) === '')
+            || (is_array($bound) && $bound === []);
+
+        $value = $isBlank ? $default : $bound;
 
         $type = strtolower(trim((string) ($valueParam['param_type'] ?? 'text')));
 

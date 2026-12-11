@@ -100,6 +100,57 @@ class ActionParamResolverTest extends TestCase
         $this->assertSame('SME', $result['plant']);
     }
 
+    public function test_bound_field_left_blank_falls_back_to_default_value(): void
+    {
+        $params = [
+            ['param_name' => 'inc', 'param_type' => 'float', 'form_id' => '14330', 'default_value' => '20'],
+        ];
+
+        $result = $this->resolver->resolve($params, [
+            'source_field' => '14338',
+            'iteration' => 'each',
+            'item_value' => 'folder-a',
+            'whole_value' => ['folder-a'],
+            'answers' => ['14338' => ['folder-a'], '14330' => ''],
+        ]);
+
+        $this->assertSame(20.0, $result['inc']);
+    }
+
+    public function test_bound_field_missing_from_answers_falls_back_to_default_value(): void
+    {
+        $params = [
+            ['param_name' => 'dec', 'param_type' => 'float', 'form_id' => '14331', 'default_value' => '15'],
+        ];
+
+        $result = $this->resolver->resolve($params, [
+            'source_field' => '14338',
+            'iteration' => 'each',
+            'item_value' => 'folder-a',
+            'whole_value' => ['folder-a'],
+            'answers' => ['14338' => ['folder-a']],
+        ]);
+
+        $this->assertSame(15.0, $result['dec']);
+    }
+
+    public function test_bound_field_value_wins_over_default_value(): void
+    {
+        $params = [
+            ['param_name' => 'inc', 'param_type' => 'float', 'form_id' => '14330', 'default_value' => '20'],
+        ];
+
+        $result = $this->resolver->resolve($params, [
+            'source_field' => '14338',
+            'iteration' => 'each',
+            'item_value' => 'folder-a',
+            'whole_value' => ['folder-a'],
+            'answers' => ['14338' => ['folder-a'], '14330' => '35'],
+        ]);
+
+        $this->assertSame(35.0, $result['inc']);
+    }
+
     public function test_param_default_is_used_when_default_value_missing(): void
     {
         $params = [

@@ -36,6 +36,13 @@ final class ActionParamResolver
             } elseif ($formId !== null) {
                 $value = $this->resolveFromAnswers($answers, $formId);
             } else {
+                $value = null;
+            }
+
+            // A bound field that was left blank falls back to the configured
+            // default. Choosing a form field should not silently discard the
+            // default when the user does not fill it in.
+            if ($this->isBlank($value)) {
                 $value = $param['default_value'] ?? $param['param_default'] ?? null;
             }
 
@@ -65,6 +72,31 @@ final class ActionParamResolver
         }
 
         return null;
+    }
+
+    /**
+     * Empty values (unanswered fields, cleared inputs, unselected lists) must
+     * be treated as "not provided" so a configured default can apply.
+     */
+    private function isBlank(mixed $value): bool
+    {
+        if ($value === null) {
+            return true;
+        }
+
+        if (is_string($value)) {
+            return trim($value) === '';
+        }
+
+        if (is_array($value)) {
+            return $value === [];
+        }
+
+        if ($value instanceof \Countable) {
+            return count($value) === 0;
+        }
+
+        return false;
     }
 
     private function normalizeFieldId(mixed $value): ?string
