@@ -5,11 +5,14 @@ namespace App\Services\CMS;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
 final class ExcelArtifactCombiner
 {
+    private const FILL_GREEN = 'C6EFCE';
+    private const FILL_RED = 'FFC7CE';
     public function merge(array $files, string $outputPath): int
     {
         if ($files === []) {
@@ -92,6 +95,22 @@ final class ExcelArtifactCombiner
             $outputColumns[$header] = $index + 1;
         }
 
+        // Date-bucket columns (e.g. "1 Nov 2026") and the MRP Date column.
+        // Used to fill buckets a source sheet does not have with 0 so the
+        // combined sheet does not look shifted to the right.
+        $bucketColumns = [];
+        $mrpHeader = null;
+        foreach ($outputColumns as $header => $outputColumn) {
+            if (strcasecmp(trim((string) $header), 'MRP Date') === 0) {
+                $mrpHeader = $header;
+            }
+
+            $date = $this->parseReportDate((string) $header);
+            if ($date !== null) {
+                $bucketColumns[$outputColumn] = ['header' => $header, 'date' => $date];
+            }
+        }
+
         $outputHeaderRow = null;
         $outputRow = 1;
         $firstSource = true;
@@ -102,6 +121,7 @@ final class ExcelArtifactCombiner
             $headerRow = $this->findHeaderRow($sheet);
             $sourceHeaders = $this->headerLabels($sheet, $headerRow);
             $sourceColumns = array_flip($sourceHeaders);
+            $sourceMrpColumn = $mrpHeader !== null ? ($sourceColumns[$mrpHeader] ?? null) : null;
 
             if ($firstSource) {
                 $outputHeaderRow = $headerRow;
@@ -154,11 +174,108 @@ final class ExcelArtifactCombiner
                     $this->copyCell($sheet, $sourceColumn, $row, $worksheet, $outputColumn, $outputRow);
                 }
 
+                $this->fillMissingBuckets(
+                    $worksheet,
+                    $sheet,
+                    $row,
+                    $outputRow,
+                    $sourceColumns,
+                    $sourceMrpColumn,
+                    $bucketColumns
+                );
+
                 $outputRow++;
             }
 
             $source->disconnectWorksheets();
         }
+    }
+
+    /**
+     * Fill date-bucket columns that a source sheet does not contain with 0 and
+     * the same green/red band used by the individual Delivery Schedule report:
+     * green up to the row's MRP cutoff bucket, red after it.
+     *
+     * @param array<string, int> $sourceColumns source header => source column
+     * @param array<int, array{header: string, date: string}> $bucketColumns
+     */
+    private function fillMissingBuckets(
+        Worksheet $target,
+        Worksheet $source,
+        int $sourceRow,
+        int $targetRow,
+        array $sourceColumns,
+        ?int $sourceMrpColumn,
+        array $bucketColumns
+    ): void {
+        if ($sourceMrpColumn === null || $bucketColumns === []) {
+            return;
+        }
+
+        $mrpDate = $this->parseReportDate($this->cellValue($source, $sourceMrpColumn, $sourceRow));
+        if ($mrpDate === null) {
+            return;
+        }
+
+        $dates = [];
+        foreach ($bucketColumns as $bucket) {
+            $dates[] = $bucket['date'];
+        }
+        sort($dates);
+
+        $cutoff = null;
+        foreach ($dates as $date) {
+            if ($mrpDate <= $date) {
+                $cutoff = $date;
+                break;
+            }
+        }
+        if ($cutoff === null) {
+            $cutoff = $dates[count($dates) - 1] ?? null;
+        }
+        if ($cutoff === null) {
+            return;
+        }
+
+        foreach ($bucketColumns as $targetColumn => $bucket) {
+            $sourceColumn = $sourceColumns[$bucket['header']] ?? null;
+            if ($sourceColumn !== null && $this->cellValue($source, $sourceColumn, $sourceRow) !== '') {
+                continue;
+            }
+
+            $coordinate = Coordinate::stringFromColumnIndex($targetColumn) . $targetRow;
+            $target->setCellValue($coordinate, 0);
+            $target->getStyle($coordinate)->applyFromArray([
+                'borders' => [
+                    'allBorders' => [
+                        'borderStyle' => Border::BORDER_THIN,
+                    ],
+                ],
+                'fill' => [
+                    'fillType' => 'solid',
+                    'rotation' => 0,
+                    'color' => [
+                        'rgb' => $bucket['date'] <= $cutoff ? self::FILL_GREEN : self::FILL_RED,
+                    ],
+                ],
+            ]);
+        }
+    }
+
+    /**
+     * Parse a report date such as "20 Nov 2026" or "1 Nov 2026" as Y-m-d.
+     * Returns null for ordinary header labels so non-date columns are ignored.
+     */
+    private function parseReportDate(string $value): ?string
+    {
+        $value = trim($value);
+        if ($value === '' || preg_match('/^\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}$/', $value) !== 1) {
+            return null;
+        }
+
+        $timestamp = strtotime($value);
+
+        return $timestamp === false ? null : date('Y-m-d', $timestamp);
     }
 
     private function loadWorkbook(string $file): Spreadsheet

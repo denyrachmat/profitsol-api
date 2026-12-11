@@ -73,6 +73,42 @@ class ExcelArtifactCombinerTest extends TestCase
         $result->disconnectWorksheets();
     }
 
+    public function test_fills_missing_date_buckets_with_zero_and_band_colors(): void
+    {
+        $first = $this->excelFile(
+            'Delivery Schedule Comparison',
+            ['Item', 'MRP Date', '1 Nov 2026', '16 Nov 2026', '1 Dec 2026'],
+            [['A', '20 Nov 2026', 1, 2, 3]]
+        );
+        $second = $this->excelFile(
+            'Delivery Schedule Comparison',
+            ['Item', 'MRP Date', '1 Dec 2026', '16 Dec 2026'],
+            [['B', '20 Nov 2026', 4, 5]]
+        );
+        $output = $this->tempPath('combined');
+
+        (new ExcelArtifactCombiner())->merge([$first, $second], $output);
+
+        $result = IOFactory::load($output);
+        $sheet = $result->getSheet(0);
+
+        // Leading buckets the second sheet does not have: 0 with green band.
+        $this->assertSame(0, $sheet->getCell('C4')->getValue());
+        $this->assertSame('FFC6EFCE', $sheet->getCell('C4')->getStyle()->getFill()->getStartColor()->getARGB());
+        $this->assertSame(0, $sheet->getCell('D4')->getValue());
+        $this->assertSame('FFC6EFCE', $sheet->getCell('D4')->getStyle()->getFill()->getStartColor()->getARGB());
+
+        // Trailing bucket the first sheet does not have: 0 with red band.
+        $this->assertSame(0, $sheet->getCell('F3')->getValue());
+        $this->assertSame('FFFFC7CE', $sheet->getCell('F3')->getStyle()->getFill()->getStartColor()->getARGB());
+
+        // Existing source values remain untouched.
+        $this->assertSame(4, $sheet->getCell('E4')->getValue());
+        $this->assertSame(5, $sheet->getCell('F4')->getValue());
+
+        $result->disconnectWorksheets();
+    }
+
     private function excelFile(string $title, array $headers, array $rows): string
     {
         $path = $this->tempPath('source');
