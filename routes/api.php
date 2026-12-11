@@ -11,7 +11,7 @@ use App\Http\Controllers\API\PORTAL\GencodeController;
 use App\Http\Controllers\API\PORTAL\MobileGencodeController;
 use App\Http\Controllers\API\MOBILE\LabelManagerController;
 use App\Http\Controllers\STXI\EMS2\labelPrintController;
-use App\Http\Controllers\STXI\MegaItemMasterController;
+use App\Http\Controllers\STXI\IT\MegaItemMasterController;
 use App\Http\Controllers\API\PORTAL\FrontPageController;
 use App\Http\Controllers\API\PORTAL\PageVisitController;
 use App\Http\Controllers\API\PORTAL\FrontendConfigController;
