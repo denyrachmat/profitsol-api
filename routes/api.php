@@ -1,4 +1,4 @@
-<?php
+﻿<?php
 use App\Http\Controllers\API\AMS\ApprovalController;
 use App\Http\Controllers\API\AMS\ApprovalDataSourceController;
 use App\Http\Controllers\API\AMS\ApprovalDocSignController;
@@ -480,6 +480,7 @@ Route::group(['prefix' => 'rpa'], function () {
 
 // Custom API For STXI
 Route::group(['prefix' => 'div'], function () {
+    Route::post('getItemMaster', [MegaItemMasterController::class, 'search']);
     Route::group(['prefix' => 'ems2'], function () {
         // Start DLV TYO
         Route::get('itemSearch/{filter}', [deliveryMethodToPSIController::class, 'searchItemMaster']);
