@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 use App\Http\Controllers\API\AMS\ApprovalController;
 use App\Http\Controllers\API\AMS\ApprovalDataSourceController;
 use App\Http\Controllers\API\AMS\ApprovalDocSignController;
