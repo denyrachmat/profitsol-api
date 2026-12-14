@@ -379,6 +379,12 @@ class FolderController extends BaseController
             if (!$wantFolders && !$wantFiles) {
                 $wantFolders = $wantFiles = true;
             }
+
+            if (filter_var($request->query('refresh', false), FILTER_VALIDATE_BOOLEAN)) {
+                // Force a fresh SMB/disk stat on the next installDisk() call.
+                clearstatcache(true);
+            }
+
             $data = $this->browsePath($users, $root, $path ?? '', $recursive, $wantFolders && $wantFiles ? 'both' : ($wantFolders ? 'folder' : 'file'));
 
             $sync = null;

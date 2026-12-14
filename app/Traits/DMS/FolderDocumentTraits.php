@@ -1757,6 +1757,53 @@ trait FolderDocumentTraits
         return $result;
     }
 
+    /**
+     * Network shares (SMB/UNC) can briefly fail is_dir()/is_readable() when
+     * the session is reconnecting. Retry with a fresh stat cache and an
+     * opendir() probe before reporting the root as unavailable.
+     */
+    private function assertLocalRootAccessible(string $normalizedRoot, string $configuredRoot): void
+    {
+        $attempts = 4;
+
+        for ($attempt = 1; $attempt <= $attempts; $attempt++) {
+            if ($this->localRootIsAccessible($normalizedRoot)) {
+                return;
+            }
+
+            if ($attempt < $attempts) {
+                usleep(250000);
+            }
+        }
+
+        throw new \RuntimeException(
+            "Local disk root not accessible: {$normalizedRoot} (configured: {$configuredRoot}). "
+            . "The network share may be reconnecting; retry the request."
+        );
+    }
+
+    private function localRootIsAccessible(string $path): bool
+    {
+        clearstatcache(true, $path);
+
+        if (@is_dir($path) && @is_readable($path)) {
+            return true;
+        }
+
+        // On some Windows/SMB mappings is_readable() is unreliable for
+        // directories, while opening the handle still works.
+        if (@is_dir($path)) {
+            $handle = @opendir($path);
+            if ($handle !== false) {
+                @closedir($handle);
+
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public function installDisk($id)
     {
         $r = DMSDocRootMstr::where('ddrm_name', $id)->firstOrFail();
@@ -1774,11 +1821,7 @@ trait FolderDocumentTraits
             $normalizedRoot = str_replace('\\', '/', $rawRoot);
             $root = rtrim($normalizedRoot, '/');
 
-            if (!is_dir($normalizedRoot) || !is_readable($normalizedRoot)) {
-                throw new \RuntimeException(
-                    "Local disk root not accessible: {$normalizedRoot} (configured: {$r->ddrm_root})"
-                );
-            }
+            $this->assertLocalRootAccessible($normalizedRoot, $r->ddrm_root);
 
             return Storage::build([
                 'driver' => 'local',
