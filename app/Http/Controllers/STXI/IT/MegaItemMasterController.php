@@ -14,11 +14,7 @@ class MegaItemMasterController extends Controller
 
         if ($request->input('filter') && count($request->input('filter')) > 0) {
             foreach ($request->filter as $key => $value) {
-                if ($key == 'MITM_ITEMCODE') {
-                    $data->where($key, 'like', '%' . $value . '%');
-                } else {
-                    $data->where($key, $value);
-                }
+                $data->where($key, 'like', '%' . $value . '%');
             }
         }
 
