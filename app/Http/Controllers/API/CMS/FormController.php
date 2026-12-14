@@ -241,6 +241,11 @@ class FormController extends BaseController
             // meant setup chosen on a brand-new page was never persisted.
             $setupId = !empty($request->idRef) ? $request->idRef : $insertMaster->id;
 
+            // If a field was deleted/recreated, its ID changes. Reconcile the
+            // saved history columns by label/type before persisting the setup
+            // or rebuilding the MRS history report.
+            $this->reconcileHistoryTableList($request, $setupId);
+
             // FormSetupDet::where('cfmt_id', $setupId)->delete();
             $cekSetup = FormSetupDet::where('cfmt_id', $setupId)->first();
 
@@ -1381,6 +1386,208 @@ class FormController extends BaseController
             );
     }
 
+    /**
+     * Keep saved history columns aligned with the form's current field IDs.
+     *
+     * When a field is deleted and recreated its database ID changes. The
+     * builder can keep the old ID in historyTableList, which leaves the
+     * history column blank. Reconcile by ID first, then by normalized label,
+     * then by a close label match, and finally by field type.
+     */
+    private function reconcileHistoryTableList(Request $request, $formId): void
+    {
+        $setupTraining = $request->input('setupTraining');
+        if (!is_array($setupTraining) || empty($setupTraining['historyTableList'])) {
+            return;
+        }
+
+        $history = $setupTraining['historyTableList'];
+        if (is_string($history)) {
+            $decoded = json_decode($history, true);
+            if (!is_array($decoded)) {
+                return;
+            }
+            $history = $decoded;
+        }
+
+        if (!is_array($history) || $formId === null || $formId === '') {
+            return;
+        }
+
+        $liveFields = FormMaster::where('cfmt_id', $formId)
+            ->where('cfm_type', 'form')
+            ->get(['id', 'cfm_content', 'cfm_seq_name', 'cfm_required']);
+
+        if ($liveFields->isEmpty()) {
+            return;
+        }
+
+        $live = [];
+        foreach ($liveFields as $field) {
+            $content = json_decode((string) $field->cfm_content, true);
+            $label = is_array($content) ? trim((string) ($content['label'] ?? '')) : '';
+            $type = is_array($content) ? (string) ($content['component']['value']['type'] ?? '') : '';
+            $comp = is_array($content) ? (string) ($content['component']['value']['comp'] ?? '') : '';
+
+            $live[] = [
+                'id' => (int) $field->id,
+                'label' => $label,
+                'norm' => $this->normalizeHistoryLabel($label),
+                'type' => $type,
+                'comp' => $comp,
+                'content' => $content,
+                'seq_name' => $field->cfm_seq_name,
+                'required' => (int) $field->cfm_required,
+            ];
+        }
+
+        usort($live, fn (array $a, array $b) => $a['id'] <=> $b['id']);
+
+        $used = [];
+        $result = [];
+        $changes = [];
+
+        foreach ($history as $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+
+            $value = $entry['value'] ?? $entry['forms']['id'] ?? null;
+            $forms = isset($entry['forms']) && is_array($entry['forms']) ? $entry['forms'] : [];
+
+            // created_by/action and similar non-field columns are not form
+            // fields and must be preserved untouched.
+            if (!is_numeric($value)) {
+                $result[] = $entry;
+                continue;
+            }
+
+            $oldId = (int) $value;
+            $oldLabel = trim((string) ($entry['label'] ?? $forms['content']['label'] ?? ''));
+            $oldType = (string) ($forms['content']['component']['value']['type'] ?? '');
+            $oldComp = (string) ($forms['content']['component']['value']['comp'] ?? '');
+
+            $match = $this->findLiveHistoryField($live, $used, $oldId, $oldLabel, $oldType, $oldComp);
+
+            if ($match === null) {
+                // The field no longer exists and cannot be matched safely.
+                // Dropping it avoids a permanently blank history column.
+                $changes[] = ['old' => $oldId, 'new' => null, 'label' => $oldLabel];
+                continue;
+            }
+
+            $used[$match['id']] = true;
+
+            if ($match['id'] !== $oldId) {
+                $changes[] = ['old' => $oldId, 'new' => $match['id'], 'label' => $match['label']];
+            }
+
+            $entry['value'] = $match['id'];
+            $entry['name'] = 'CMS_REPORT_' . $match['id'];
+            $entry['field'] = 'CMS_REPORT_' . $match['id'];
+            if ($match['label'] !== '') {
+                $entry['label'] = $match['label'];
+            }
+
+            if (!isset($entry['forms']) || !is_array($entry['forms'])) {
+                $entry['forms'] = [];
+            }
+
+            $entry['forms']['id'] = $match['id'];
+            $entry['forms']['type'] = 'form';
+            $entry['forms']['required'] = (bool) $match['required'];
+            $entry['forms']['seq_name'] = $match['seq_name'];
+            $entry['forms']['content'] = $match['content'];
+            if (!isset($entry['forms']['logics'])) {
+                $entry['forms']['logics'] = [];
+            }
+
+            $result[] = $entry;
+        }
+
+        if ($result === $history && empty($changes)) {
+            return;
+        }
+
+        $setupTraining['historyTableList'] = $result;
+        $request->merge(['setupTraining' => $setupTraining]);
+
+        if (!empty($changes)) {
+            \Illuminate\Support\Facades\Log::info('CMS history columns reconciled', [
+                'form_id' => $formId,
+                'changes' => $changes,
+            ]);
+        }
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $live
+     * @param  array<int, bool>  $used
+     * @return array<string, mixed>|null
+     */
+    private function findLiveHistoryField(
+        array $live,
+        array $used,
+        int $oldId,
+        string $oldLabel,
+        string $oldType,
+        string $oldComp
+    ): ?array {
+        foreach ($live as $field) {
+            if ($field['id'] === $oldId && !isset($used[$field['id']])) {
+                return $field;
+            }
+        }
+
+        $normalized = $this->normalizeHistoryLabel($oldLabel);
+        if ($normalized === '') {
+            return null;
+        }
+
+        foreach ($live as $field) {
+            if (!isset($used[$field['id']]) && $field['norm'] === $normalized) {
+                return $field;
+            }
+        }
+
+        $best = null;
+        $bestScore = 0;
+        foreach ($live as $field) {
+            if (isset($used[$field['id']]) || $field['norm'] === '') {
+                continue;
+            }
+
+            similar_text($normalized, $field['norm'], $score);
+            if ($score > $bestScore) {
+                $bestScore = $score;
+                $best = $field;
+            }
+        }
+
+        if ($best !== null && $bestScore >= 80) {
+            return $best;
+        }
+
+        if ($oldType !== '') {
+            $candidates = array_values(array_filter($live, function (array $field) use ($used, $oldType, $oldComp) {
+                return !isset($used[$field['id']])
+                    && $field['type'] === $oldType
+                    && ($oldComp === '' || $field['comp'] === $oldComp);
+            }));
+
+            if (count($candidates) === 1) {
+                return $candidates[0];
+            }
+        }
+
+        return null;
+    }
+
+    private function normalizeHistoryLabel(string $label): string
+    {
+        return strtolower(preg_replace('/\s+/', ' ', trim($label)));
+    }
+
     private function parseFilePayload(string $value): ?array
     {
         if (! preg_match('/^data:([^;,]*)((?:;[^,]*)?),(.*)$/s', $value, $match)) {
@@ -2232,6 +2439,8 @@ class FormController extends BaseController
         if (!$idRef || !$request->has('setupTraining')) {
             return response(['status' => false, 'message' => 'Missing idRef or setupTraining'], 400);
         }
+
+        $this->reconcileHistoryTableList($request, $idRef);
 
         foreach ($request->setupTraining as $key => $valueSetup) {
             PortalGencode::updateOrCreate([
