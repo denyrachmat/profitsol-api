@@ -7,6 +7,7 @@ use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Style\Border;
+use PhpOffice\PhpSpreadsheet\Style\Conditional;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
@@ -44,6 +45,8 @@ class YeidPoAdvanceExcelWriter
 
         $lastDataRow = self::FIRST_DATA_ROW + count($rows) - 1;
         $totalsRow = $lastDataRow + 1;
+
+        $this->applyBalanceStockConditionalFormatting($sheet, $columns, $lastDataRow);
 
         $sheet->freezePane('E' . self::FIRST_DATA_ROW);
         $sheet->getStyle('A' . self::HEADER_ROW . ':' . $lastColumn . $totalsRow)
@@ -225,6 +228,52 @@ class YeidPoAdvanceExcelWriter
             $letter = Coordinate::stringFromColumnIndex($remarkIndex + 1);
             $sheet->setCellValue($letter . $rowNumber, 'Need to prepare: ' . $totals['remark_count']);
         }
+    }
+
+    /**
+     * Highlight negative balance stock cells with a light red fill and red
+     * font, matching the original macro's conditional formatting.
+     *
+     * @param  array<int, array<string, mixed>>  $columns
+     */
+    private function applyBalanceStockConditionalFormatting(
+        Worksheet $sheet,
+        array $columns,
+        int $lastDataRow
+    ): void {
+        if ($lastDataRow < self::FIRST_DATA_ROW) {
+            return;
+        }
+
+        $balanceIndex = null;
+        foreach ($columns as $index => $column) {
+            if (($column['key'] ?? null) === 'bal_stock') {
+                $balanceIndex = $index;
+                break;
+            }
+        }
+
+        if ($balanceIndex === null) {
+            return;
+        }
+
+        $letter = Coordinate::stringFromColumnIndex($balanceIndex + 1);
+        $range = $letter . self::FIRST_DATA_ROW . ':' . $letter . $lastDataRow;
+
+        $conditional = new Conditional();
+        $conditional->setConditionType(Conditional::CONDITION_CELLIS);
+        $conditional->setOperatorType(Conditional::OPERATOR_LESSTHAN);
+        $conditional->addCondition('0');
+        $conditional->getStyle()->getFont()->getColor()->setARGB('FFFF0000');
+        $conditional->getStyle()
+            ->getFill()
+            ->setFillType(Fill::FILL_SOLID)
+            ->getStartColor()
+            ->setARGB('FFFFEDFB');
+
+        $styles = $sheet->getStyle($range)->getConditionalStyles();
+        $styles[] = $conditional;
+        $sheet->getStyle($range)->setConditionalStyles($styles);
     }
 
     /**
