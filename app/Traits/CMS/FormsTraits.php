@@ -323,9 +323,12 @@ trait FormsTraits
 
             if ($insert) {
                 $dataCols = [];
-                foreach ($data['content'] as $key => $value) {
-                    // Add seq_name key with value $key + 1
-                    $value['seq_name'] = $key + 1;
+                $position = 0;
+                foreach ($data['content'] as $value) {
+                    // Use a running sequence number rather than the array key
+                    // so columns stay correctly ordered even when the payload
+                    // has non-consecutive/associative keys after edit/reorder.
+                    $value['seq_name'] = ++$position;
                     $dataCols[] = $this->storingForms($value, $uname, $keyAnswer, $keyExp, $idTitle, $insert->id);
                 }
 

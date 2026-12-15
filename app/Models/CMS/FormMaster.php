@@ -50,7 +50,9 @@ class FormMaster extends Model
 
     public function childrenContent()
     {
-        return $this->hasMany(FormMaster::class, 'cfm_parent_id', 'id');
+        return $this->hasMany(FormMaster::class, 'cfm_parent_id', 'id')
+            ->orderBy(DB::raw('CAST(cfm_seq_name AS INT)'), 'asc')
+            ->orderBy('id', 'asc');
     }
 
     public function parentContent()

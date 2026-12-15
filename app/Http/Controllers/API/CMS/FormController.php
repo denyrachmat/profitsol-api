@@ -590,11 +590,14 @@ class FormController extends BaseController
         $hasil = [];
         $listPage = [];
 
+        $position = 0;
         foreach ($data as $key => $value) {
             // $listPage[] = $value['seq_name'];
-            if (empty($value['seq_name'])) {
-                $value['seq_name'] = $key + 1;
-            }
+            // The forms array order is authoritative after drag/reorder or
+            // insertion. Renumber every top-level block so reordering actually
+            // persists and a newly inserted row never shares a seq_name with
+            // its neighbour.
+            $value['seq_name'] = ++$position;
 
             $hasil[] = $this->storingForms(
                 $value,
