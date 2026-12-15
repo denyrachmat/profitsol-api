@@ -19,7 +19,7 @@ use Throwable;
  */
 class GrpForecastParser
 {
-    private const PARSER_VERSION = 3;
+    private const PARSER_VERSION = 4;
 
     private const PREFERRED_SHEETS = [
         'STXI (ORIG) (2)',
@@ -282,7 +282,11 @@ class GrpForecastParser
             }
             $normalized = $this->normalizeItem($rawItem);
 
-            if ($normalized === '' || in_array($normalized, ['NO', 'TOTAL', 'YEAR', 'ITEM', 'CITEMNO'], true)) {
+            if (
+                $normalized === ''
+                || $normalized === '0'
+                || in_array($normalized, ['NO', 'TOTAL', 'YEAR', 'ITEM', 'CITEMNO'], true)
+            ) {
                 continue;
             }
 

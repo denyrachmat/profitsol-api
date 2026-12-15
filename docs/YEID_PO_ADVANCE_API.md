@@ -45,6 +45,7 @@ At least one of `forecast_files` or `grp_files` is required.
 - If `fc_month` is greater than the number of forecast months, the remaining months are read from `grp_files`.
 - If extra months are requested without `grp_files`, the API returns a validation error.
 - If `forecast_files` is omitted, the API keeps the legacy GRP-only behavior.
+- In the Excel export, FC columns sourced from the forecast file use a **cream** background; FC columns sourced from GRP use a **light blue** background. The same information is exposed as `source` on each FC column and each `meta.months` entry.
 
 File fields accept any of these shapes:
 

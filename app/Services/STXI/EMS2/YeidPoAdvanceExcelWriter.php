@@ -282,6 +282,7 @@ class YeidPoAdvanceExcelWriter
     private function applyColumnFormats(Worksheet $sheet, array $columns): void
     {
         $rowCount = $sheet->getHighestDataRow();
+        $fillEndRow = max(self::FIRST_DATA_ROW, $rowCount - 1);
 
         foreach ($columns as $index => $column) {
             $letter = Coordinate::stringFromColumnIndex($index + 1);
@@ -307,8 +308,17 @@ class YeidPoAdvanceExcelWriter
                     ->setHorizontal(Alignment::HORIZONTAL_CENTER);
             }
 
+            if (($column['kind'] ?? null) === 'fc') {
+                $fill = ($column['source'] ?? '') === 'grp' ? 'DDEBF7' : 'FFFCE7';
+                $sheet->getStyle($letter . self::FIRST_DATA_ROW . ':' . $letter . $fillEndRow)
+                    ->getFill()
+                    ->setFillType(Fill::FILL_SOLID)
+                    ->getStartColor()
+                    ->setARGB($fill);
+            }
+
             if (($column['kind'] ?? null) === 'po') {
-                $sheet->getStyle($letter . self::FIRST_DATA_ROW . ':' . $letter . $rowCount)
+                $sheet->getStyle($letter . self::FIRST_DATA_ROW . ':' . $letter . $fillEndRow)
                     ->getFill()
                     ->setFillType(Fill::FILL_SOLID)
                     ->getStartColor()
@@ -340,7 +350,11 @@ class YeidPoAdvanceExcelWriter
             return 'CCFFCC';
         }
 
-        if (($column['kind'] ?? null) === 'fc' || in_array($key, ['total_cpo_fc', 'ost_cpo'], true)) {
+        if (($column['kind'] ?? null) === 'fc') {
+            return ($column['source'] ?? '') === 'grp' ? 'DDEBF7' : 'FFFCE7';
+        }
+
+        if (in_array($key, ['total_cpo_fc', 'ost_cpo'], true)) {
             return 'FFFCE7';
         }
 

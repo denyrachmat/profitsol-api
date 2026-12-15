@@ -148,6 +148,11 @@ class YeidPoAdvanceService
                 }
             }
 
+            $fcMonthSources = [];
+            foreach ($monthKeys as $monthKey) {
+                $fcMonthSources[$monthKey] = isset($forecastSet[$monthKey]) ? 'forecast' : 'grp';
+            }
+
             $fcSource = $needsGrp ? 'stx_forecast+grp' : 'stx_forecast';
         } else {
             [$grpItems, $grpMonths, $grpCodes, $grpMeta, $grpWarnings] =
@@ -161,6 +166,7 @@ class YeidPoAdvanceService
             }
 
             $monthKeys = $this->makeMonthRange($grpMonths[0], $fcMonth);
+            $fcMonthSources = array_fill_keys($monthKeys, 'grp');
             $codes = $grpCodes;
             $fileMeta = $grpMeta;
             $warnings = $grpWarnings;
@@ -276,7 +282,7 @@ class YeidPoAdvanceService
         }
         unset($row);
 
-        $columns = $this->buildColumns($monthKeys, $poMonthKeys, $asOf, $mrpReceived);
+        $columns = $this->buildColumns($monthKeys, $poMonthKeys, $fcMonthSources, $asOf, $mrpReceived);
         $totals = $this->buildTotals($rows, $columns);
 
         return [
@@ -294,6 +300,7 @@ class YeidPoAdvanceService
                 'months' => array_map(fn (string $key) => [
                     'key' => $key,
                     'label' => $this->monthLabel($key),
+                    'source' => $fcMonthSources[$key] ?? 'grp',
                 ], $monthKeys),
                 'po_months' => array_map(fn (string $key) => [
                     'key' => $key,
@@ -924,7 +931,7 @@ class YeidPoAdvanceService
      * @param  array<int, string>  $monthKeys
      * @return array<int, array<string, mixed>>
      */
-    private function buildColumns(array $monthKeys, array $poMonthKeys, Carbon $asOf, Carbon $mrpReceived): array
+    private function buildColumns(array $monthKeys, array $poMonthKeys, array $fcMonthSources, Carbon $asOf, Carbon $mrpReceived): array
     {
         $columns = [
             ['key' => 'no', 'label' => 'NO', 'type' => 'index', 'align' => 'center'],
@@ -965,6 +972,7 @@ class YeidPoAdvanceService
                 'group' => $fcGroup,
                 'month' => $monthKey,
                 'kind' => 'fc',
+                'source' => $fcMonthSources[$monthKey] ?? 'grp',
             ];
         }
 

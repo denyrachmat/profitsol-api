@@ -16,7 +16,7 @@ use Throwable;
  */
 class StxForecastParser
 {
-    private const PARSER_VERSION = 3;
+    private const PARSER_VERSION = 4;
 
     private const MONTH_NAMES = [
         'JAN' => 1,
@@ -195,7 +195,7 @@ class StxForecastParser
             $rawItem = trim((string) $rawValue);
             $normalized = $this->normalizeItem($rawItem);
 
-            if ($normalized === '' || in_array($normalized, ['ITEMNO', 'ITEM'], true)) {
+            if ($normalized === '' || $normalized === '0' || in_array($normalized, ['ITEMNO', 'ITEM', 'TOTAL', 'NO'], true)) {
                 continue;
             }
 
