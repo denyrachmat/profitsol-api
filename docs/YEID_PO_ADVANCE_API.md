@@ -16,11 +16,15 @@ Both endpoints accept JSON or `application/x-www-form-urlencoded` (the CMS dispa
 ```json
 {
   "fc_month": 8,
+  "forecast_files": [
+    "01. PURCHASING/04. PO/FROM CUSTOMER/03. YEID PO/2026/23. 07 DEC/YEID DATA/STX Forecast data_20261208.xlsx"
+  ],
   "grp_files": [
     "24. GRP ALL YE/01. GRP/2026-2028/YEID/18. 2026 (RCVD 29 SEP 2026)/GRP 2027-2029 PT. SUMITRONICS INDONESIA.xlsx"
   ],
-  "as_of_date": "2026-09-23",
-  "mrp_received": "2026-08-24",
+  "po_eta_offset_days": 75,
+  "as_of_date": "2026-12-15",
+  "mrp_received": "2026-12-08",
   "duplicate_strategy": "latest"
 }
 ```
@@ -28,12 +32,21 @@ Both endpoints accept JSON or `application/x-www-form-urlencoded` (the CMS dispa
 | Field | Required | Description |
 |---|---|---|
 | `fc_month` | yes | Number of FC month columns to display, `1..36` |
-| `grp_files` | yes | Selected GRP file(s). Max 10 entries. |
+| `forecast_files` | conditionally | `STX Forecast data_YYYYMMDD.xlsx` file(s). Provides the FC columns. |
+| `grp_files` | conditionally | GRP file(s). Required only when `fc_month` exceeds the forecast file's month columns. |
+| `po_eta_offset_days` | no | Days added to the first FC month to start the PO ETA section. Default `75`. |
 | `as_of_date` | no | Date used in the `STX-I STOCK` / `OST PO` headers and for `ISSUE PO = as_of + SUP LT`. Defaults to today. |
 | `mrp_received` | no | Date used in the `FC ORDER TO STX (MRP RECEIVED ...)` header. Defaults to `as_of_date`. |
-| `duplicate_strategy` | no | `latest` (default) or `sum` when the same item/month exists in multiple files. |
+| `duplicate_strategy` | no | `latest` (default) or `sum` when the same item/month exists in multiple GRP files. |
 
-`grp_files` accepts any of these shapes:
+At least one of `forecast_files` or `grp_files` is required.
+
+- If `forecast_files` is present, its **first sheet** is used. The parser reads only the block headed **Latest** / **Forecast Order to STX** (usually 6 months) and ignores the Reference/Last/Compare blocks.
+- If `fc_month` is greater than the number of forecast months, the remaining months are read from `grp_files`.
+- If extra months are requested without `grp_files`, the API returns a validation error.
+- If `forecast_files` is omitted, the API keeps the legacy GRP-only behavior.
+
+File fields accept any of these shapes:
 
 ```json
 ["relative/path/file.xlsx"]
@@ -49,6 +62,7 @@ Both endpoints accept JSON or `application/x-www-form-urlencoded` (the CMS dispa
 
 A folder path or folder ID is expanded to its `.xls` / `.xlsx` / `.xlsm` files.
 Paths are resolved under the DMS root `ems2_yeid_root` (`P:\(BIZ) YEID` on the file server).
+When multiple forecast files are selected, the `_YYYYMMDD` filename date decides the newest one.
 
 ## Column map
 
@@ -70,12 +84,22 @@ Paths are resolved under the DMS root `ems2_yeid_root` (`P:\(BIZ) YEID` on the f
 | N | `ost_po` | `PPO2.OSPO` |
 | O | `total_stock` | `M + N` |
 | P | `ost_cpo` | `SSO2.OSCPO` |
-| Q.. | `fc_<YYYY_MM>` | GRP forecast for the displayed month |
+| Q.. | `fc_<YYYY_MM>` | FC forecast: `STX Forecast data` Latest block, then GRP for extra months |
 | Y | `total_cpo_fc` | `P + SUM(FC months)` |
 | Z | `bal_stock` | `O - total_cpo_fc` |
-| AA.. | `po_<YYYY_MM>` | blank (PO QTY ETA HHE); editable |
+| AA.. | `po_<YYYY_MM>` | PO QTY ETA HHE, computed (see below) |
 | AI | `total_po` | `SUM(PO months)` |
 | AJ | `remark` | `bal_stock > 0 && sup_lt > 132` → `Need to prepare` |
+
+### PO QTY ETA HHE
+
+- The PO ETA month section starts at `first FC month + po_eta_offset_days` (default 75), then runs monthly for the same number of columns as FC.
+- Example: FC starts Jan-27; `Jan-01 + 75 days = Mar-17`; PO ETA columns start `Mar-27`.
+- For each item with `bal_stock < 0`, the API places **one MOQ** in each PO ETA month, starting from the **last** ETA month and walking backwards.
+- It stops as soon as the cumulative PO quantity is greater than or equal to the shortage.
+- If `MOQ × PO month count` is still less than the shortage, the remaining shortage is left unfilled.
+- Items with `MOQ` empty/zero get no PO allocation.
+- `TOTAL PO` is the sum of the allocated PO columns.
 
 All source queries use `PPO2_BSGRP` / `ITRN_BSGRP` / `SSO2_BSGRP = SME3IIZMRI` on `sqlsrv_mega_exim` (`VMI_EXIM`).
 
@@ -87,6 +111,15 @@ All source queries use `PPO2_BSGRP` / `ITRN_BSGRP` / `SSO2_BSGRP = SME3IIZMRI` o
 - Month headers support: Excel serial dates, `YYYYMM`, `Jan-27`, `Jan 2027`, and month names with a year row above.
 - `PART No.` + `-00-80` suffix layouts are combined automatically.
 - Alternating `PO NUMBER` / `QUANTITY` rows (YEBR) are filtered to `QUANTITY`.
+- Parsed files are cached for 30 minutes by path + size + modification time.
+
+## STX Forecast parser behaviour
+
+- Reads only the **first sheet** of `STX Forecast data_YYYYMMDD.xlsx`.
+- Finds the `Latest` cell and the `Forecast Order to STX` header below it.
+- Reads the month columns immediately to the right of that header; it stops at the next block (`Reference`, `Last`, `Compare`) or when the month sequence resets.
+- Item codes are read from the `Itemno` column and normalized the same way as GRP codes.
+- Duplicate item rows inside the block are summed.
 - Parsed files are cached for 30 minutes by path + size + modification time.
 
 ## Response
@@ -102,11 +135,14 @@ All source queries use `PPO2_BSGRP` / `ITRN_BSGRP` / `SSO2_BSGRP = SME3IIZMRI` o
       "mrp_received": "2026-08-24",
       "fc_month": 8,
       "duplicate_strategy": "latest",
+      "fc_source": "stx_forecast+grp",
+      "forecast_months": 6,
+      "po_eta_offset_days": 75,
       "months": [{"key": "2027-01", "label": "Jan-27"}],
-      "po_months": [{"key": "2027-01", "label": "Jan-27"}],
-      "files": [{"name": "...xlsx", "sheet": "STXI (ORIG) (2)", "layout": "orig", "items": 524}],
+      "po_months": [{"key": "2027-03", "label": "Mar-27"}],
+      "files": [{"name": "...xlsx", "sheet": "Sheet1", "layout": "stx_latest", "items": 394, "source": "stx_forecast"}],
       "warnings": [],
-      "row_count": 567
+      "row_count": 465
     },
     "columns": [
       {"key": "no", "letter": "A", "label": "NO", "type": "index"},
@@ -125,8 +161,8 @@ All source queries use `PPO2_BSGRP` / `ITRN_BSGRP` / `SSO2_BSGRP = SME3IIZMRI` o
         "fc_2027_01": 0,
         "total_cpo_fc": 159000,
         "bal_stock": -159000,
-        "po_2027_01": null,
-        "total_po": 0,
+        "po_2027_10": 201000,
+        "total_po": 201000,
         "remark": ""
       }
     ],
@@ -155,7 +191,9 @@ Preview action:
 - Method: `POST`
 - Params:
   - `fc_month` ← form 10342 field `14638`
-  - `grp_files` ← form 10342 field `14639`
+  - `forecast_files` ← the new **Choose Forecast Data** DMS field
+  - `grp_files` ← form 10342 field `14644`
+  - `po_eta_offset_days` ← the new **PO ETA Offset (Days)** field, or a fixed value `75`
 - `isDownload`: `false`
 
 Download action:
@@ -166,6 +204,7 @@ Download action:
 
 ## Notes
 
-- The PO QTY ETA HHE block is intentionally blank. The original macro computed it in VBA (`m1_Make_Result1` / `m2_Core_Work`), not in SQL.
-- `TOTAL PO` is `0` until the CMS/user fills the PO columns.
+- FC columns come from the forecast file’s Latest block. GRP is only used for months beyond that block.
+- If `fc_month` exceeds the forecast months and no GRP file is supplied, the API returns a validation error.
+- PO QTY ETA HHE is computed with one MOQ per ETA month from the last month backwards, stopping when the shortage is covered. Any remaining shortage is left unfilled.
 - No separate MRP/As-of form fields are required; both dates default to the run date.

@@ -94,7 +94,7 @@ class YeidPoAdvanceController extends BaseController
     }
 
     /**
-     * @return array{fc_month: int, grp_files: array<int, mixed>, as_of_date: string, mrp_received: string, duplicate_strategy: string}
+     * @return array{fc_month: int, grp_files: array<int, mixed>, forecast_files: array<int, mixed>, po_eta_offset_days: int, as_of_date: string, mrp_received: string, duplicate_strategy: string}
      */
     private function validatedInput(Request $request): array
     {
@@ -107,9 +107,18 @@ class YeidPoAdvanceController extends BaseController
         }
 
         $grpFiles = $this->normalizeList($request->input('grp_files'));
-        if ($grpFiles === []) {
+        $forecastFiles = $this->normalizeList($request->input('forecast_files'));
+
+        if ($grpFiles === [] && $forecastFiles === []) {
             throw ValidationException::withMessages([
-                'grp_files' => 'At least one GRP file is required.',
+                'forecast_files' => 'Select at least one forecast file or GRP file.',
+            ]);
+        }
+
+        $poEtaOffset = $request->input('po_eta_offset_days', 75);
+        if (!is_numeric($poEtaOffset) || (int) $poEtaOffset < 0 || (int) $poEtaOffset > 365) {
+            throw ValidationException::withMessages([
+                'po_eta_offset_days' => 'PO ETA offset must be between 0 and 365 days.',
             ]);
         }
 
@@ -125,6 +134,8 @@ class YeidPoAdvanceController extends BaseController
         return [
             'fc_month' => (int) $fcMonth,
             'grp_files' => $grpFiles,
+            'forecast_files' => $forecastFiles,
+            'po_eta_offset_days' => (int) $poEtaOffset,
             'as_of_date' => $asOf->toDateString(),
             'mrp_received' => $mrpReceived->toDateString(),
             'duplicate_strategy' => $duplicateStrategy,

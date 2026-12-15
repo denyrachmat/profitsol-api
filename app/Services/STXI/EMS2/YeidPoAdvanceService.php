@@ -29,8 +29,12 @@ class YeidPoAdvanceService
 
     private const MAX_FILES = 10;
 
-    public function __construct(private GrpForecastParser $parser)
-    {
+    private const PO_ETA_OFFSET_DEFAULT = 75;
+
+    public function __construct(
+        private GrpForecastParser $parser,
+        private StxForecastParser $forecastParser
+    ) {
     }
 
     /**
@@ -54,29 +58,124 @@ class YeidPoAdvanceService
         $mrpReceived = Carbon::parse($input['mrp_received'] ?? $asOf->toDateString())->startOfDay();
         $duplicateStrategy = ($input['duplicate_strategy'] ?? 'latest') === 'sum' ? 'sum' : 'latest';
 
-        $files = $this->resolveFiles($input['grp_files'] ?? [], $username);
-        if ($files === []) {
+        $poEtaOffsetDays = $input['po_eta_offset_days'] ?? self::PO_ETA_OFFSET_DEFAULT;
+        $poEtaOffsetDays = is_numeric($poEtaOffsetDays)
+            ? (int) $poEtaOffsetDays
+            : self::PO_ETA_OFFSET_DEFAULT;
+
+        if ($poEtaOffsetDays < 0 || $poEtaOffsetDays > 365) {
             throw ValidationException::withMessages([
-                'grp_files' => 'At least one readable GRP file is required.',
+                'po_eta_offset_days' => 'PO ETA offset must be between 0 and 365 days.',
             ]);
         }
 
-        [$forecast, $availableMonths, $codes, $fileMeta, $warnings] =
-            $this->readForecast($files, $duplicateStrategy);
+        $forecastFiles = $this->resolveFiles($input['forecast_files'] ?? [], $username, 'forecast_files');
+        $grpFiles = $this->resolveFiles($input['grp_files'] ?? [], $username, 'grp_files');
 
-        if ($availableMonths === []) {
+        if ($forecastFiles === [] && $grpFiles === []) {
             throw ValidationException::withMessages([
-                'grp_files' => 'No forecast month columns could be read from the selected GRP files. '
-                    . implode(' ', $warnings),
+                'forecast_files' => 'Select at least one forecast file or GRP file.',
             ]);
         }
 
-        $monthKeys = $this->makeMonthRange($availableMonths[0], $fcMonth);
+        $codes = [];
+        $fileMeta = [];
+        $warnings = [];
+        $forecastItems = [];
+        $grpItems = [];
+        $forecastMonths = [];
+        $fcSource = 'grp';
+
+        if ($forecastFiles !== []) {
+            $forecastFile = $this->newestForecastFile($forecastFiles);
+            $parsedForecast = $this->forecastParser->parseFile($forecastFile['path']);
+            $forecastMonths = $parsedForecast['months'];
+
+            if ($forecastMonths === []) {
+                throw ValidationException::withMessages([
+                    'forecast_files' => 'No "Latest / Forecast Order to STX" month columns could be read from the selected forecast file. '
+                        . implode(' ', $parsedForecast['warnings']),
+                ]);
+            }
+
+            $forecastItems = $parsedForecast['items'];
+            $fileMeta[] = $this->buildFileMeta($forecastFile, $parsedForecast, 'stx_forecast');
+            $warnings = array_merge($warnings, $parsedForecast['warnings']);
+
+            foreach ($forecastItems as $normalized => $item) {
+                $codes[$normalized] = $item['code'];
+            }
+
+            $monthKeys = $this->makeMonthRange($forecastMonths[0], $fcMonth);
+            $forecastSet = array_flip($forecastMonths);
+            $needsGrp = false;
+
+            foreach ($monthKeys as $monthKey) {
+                if (!isset($forecastSet[$monthKey])) {
+                    $needsGrp = true;
+                    break;
+                }
+            }
+
+            if ($needsGrp && $grpFiles === []) {
+                throw ValidationException::withMessages([
+                    'grp_files' => 'The forecast file only provides ' . count($forecastMonths)
+                        . ' month(s), but Number of FC Month is ' . $fcMonth
+                        . '. Select GRP file(s) for the remaining month(s).',
+                ]);
+            }
+
+            if ($needsGrp) {
+                [$grpItems, $grpMonths, $grpCodes, $grpMeta, $grpWarnings] =
+                    $this->readForecast($grpFiles, $duplicateStrategy);
+
+                $fileMeta = array_merge($fileMeta, $grpMeta);
+                $warnings = array_merge($warnings, $grpWarnings);
+
+                foreach ($grpCodes as $normalized => $code) {
+                    if (!isset($codes[$normalized]) || $codes[$normalized] === '') {
+                        $codes[$normalized] = $code;
+                    }
+                }
+            }
+
+            $fcQuantities = [];
+            foreach ($forecastItems as $normalized => $item) {
+                foreach ($monthKeys as $monthKey) {
+                    $fcQuantities[$normalized][$monthKey] = isset($forecastSet[$monthKey])
+                        ? $this->number($item['months'][$monthKey] ?? 0)
+                        : $this->number($grpItems[$normalized][$monthKey] ?? 0);
+                }
+            }
+
+            $fcSource = $needsGrp ? 'stx_forecast+grp' : 'stx_forecast';
+        } else {
+            [$grpItems, $grpMonths, $grpCodes, $grpMeta, $grpWarnings] =
+                $this->readForecast($grpFiles, $duplicateStrategy);
+
+            if ($grpMonths === []) {
+                throw ValidationException::withMessages([
+                    'grp_files' => 'No forecast month columns could be read from the selected GRP files. '
+                        . implode(' ', $grpWarnings),
+                ]);
+            }
+
+            $monthKeys = $this->makeMonthRange($grpMonths[0], $fcMonth);
+            $codes = $grpCodes;
+            $fileMeta = $grpMeta;
+            $warnings = $grpWarnings;
+            $warnings[] = 'Forecast file not provided; FC columns were read from GRP files.';
+            $forecastItems = $grpItems;
+            $fcQuantities = $grpItems;
+            $fcSource = 'grp';
+        }
+
+        $poMonthKeys = $this->makeShiftedMonthRange($monthKeys[0], $poEtaOffsetDays, $fcMonth);
         $leadTimes = $this->leadTimeMap();
         $master = $this->loadMasterData();
 
         $itemKeys = [];
-        foreach (array_keys($forecast) as $normalized) {
+        foreach (array_keys($forecastItems) as $normalized) {
             $itemKeys[$normalized] = true;
         }
         foreach ($master as $normalized => $row) {
@@ -88,7 +187,7 @@ class YeidPoAdvanceService
         $rows = [];
         foreach (array_keys($itemKeys) as $normalized) {
             $masterRow = $master[$normalized] ?? null;
-            $forecastMonths = $forecast[$normalized] ?? [];
+            $fcMonthValues = $fcQuantities[$normalized] ?? [];
             $itemCode = $masterRow['item_code'] ?? ($codes[$normalized] ?? $normalized);
 
             $supLt = $leadTimes[$normalized] ?? ($masterRow['plt_days'] ?? null);
@@ -126,7 +225,7 @@ class YeidPoAdvanceService
             $fcTotal = 0.0;
             foreach ($monthKeys as $monthKey) {
                 $field = $this->monthField('fc', $monthKey);
-                $quantity = $this->number($forecastMonths[$monthKey] ?? 0);
+                $quantity = $this->number($fcMonthValues[$monthKey] ?? 0);
                 $row[$field] = $quantity;
                 $fcTotal += $quantity;
             }
@@ -135,13 +234,31 @@ class YeidPoAdvanceService
             $row['total_cpo_fc'] = $totalCpoFc;
             $row['bal_stock'] = $this->number($totalStock - $totalCpoFc);
 
-            foreach ($monthKeys as $monthKey) {
-                // PO QTY ETA HHE stays blank by request; kept as explicit
-                // editable columns so the CMS grid can collect manual input.
-                $row[$this->monthField('po', $monthKey)] = null;
+            // PO QTY ETA HHE: one MOQ per ETA month, starting from the last
+            // ETA month and walking backwards until the shortage is covered.
+            $poValues = [];
+            $remaining = $row['bal_stock'] < 0 ? abs((float) $row['bal_stock']) : 0.0;
+            $moq = $row['moq'];
+
+            if ($remaining > 0 && is_numeric($moq) && (float) $moq > 0) {
+                $moqValue = $this->number($moq);
+
+                for ($index = count($poMonthKeys) - 1; $index >= 0 && $remaining > 0; $index--) {
+                    $poValues[$index] = $moqValue;
+                    $remaining -= $moqValue;
+                }
             }
 
-            $row['total_po'] = 0;
+            $poTotal = 0.0;
+            foreach ($poMonthKeys as $index => $poMonthKey) {
+                $value = $poValues[$index] ?? null;
+                $row[$this->monthField('po', $poMonthKey)] = $value;
+                if ($value !== null) {
+                    $poTotal += $value;
+                }
+            }
+            $row['total_po'] = $this->number($poTotal);
+
             $row['remark'] = ($row['bal_stock'] > 0 && $supLt !== null && $supLt > self::REMARK_LT_THRESHOLD)
                 ? 'Need to prepare'
                 : '';
@@ -159,7 +276,7 @@ class YeidPoAdvanceService
         }
         unset($row);
 
-        $columns = $this->buildColumns($monthKeys, $asOf, $mrpReceived);
+        $columns = $this->buildColumns($monthKeys, $poMonthKeys, $asOf, $mrpReceived);
         $totals = $this->buildTotals($rows, $columns);
 
         return [
@@ -171,6 +288,9 @@ class YeidPoAdvanceService
                 'mrp_received_label' => $mrpReceived->format('d.m.Y'),
                 'fc_month' => $fcMonth,
                 'duplicate_strategy' => $duplicateStrategy,
+                'fc_source' => $fcSource,
+                'forecast_months' => count($forecastMonths),
+                'po_eta_offset_days' => $poEtaOffsetDays,
                 'months' => array_map(fn (string $key) => [
                     'key' => $key,
                     'label' => $this->monthLabel($key),
@@ -178,7 +298,7 @@ class YeidPoAdvanceService
                 'po_months' => array_map(fn (string $key) => [
                     'key' => $key,
                     'label' => $this->monthLabel($key),
-                ], $monthKeys),
+                ], $poMonthKeys),
                 'files' => $fileMeta,
                 'warnings' => $warnings,
                 'row_count' => count($rows),
@@ -194,7 +314,7 @@ class YeidPoAdvanceService
      * @param  array<int, mixed>  $entries
      * @return array<int, array{path: string, relative: string, name: string, mtime: int, size: int}>
      */
-    public function resolveFiles(array $entries, ?string $username = null): array
+    public function resolveFiles(array $entries, ?string $username = null, string $field = 'grp_files'): array
     {
         if ($entries === []) {
             return [];
@@ -204,7 +324,7 @@ class YeidPoAdvanceService
             $disk = $this->installDisk(self::DMS_ROOT);
         } catch (Throwable $e) {
             throw ValidationException::withMessages([
-                'grp_files' => 'Unable to access the GRP DMS root: ' . $e->getMessage(),
+                $field => 'Unable to access the DMS root: ' . $e->getMessage(),
             ]);
         }
 
@@ -419,17 +539,7 @@ class YeidPoAdvanceService
         foreach ($files as $file) {
             $parsed = $this->parser->parseFile($file['path']);
 
-            $fileMeta[] = [
-                'name' => $file['name'],
-                'relative' => $file['relative'],
-                'size' => $file['size'],
-                'modified_at' => $file['mtime'] > 0 ? date('c', $file['mtime']) : null,
-                'sheet' => $parsed['sheet'],
-                'layout' => $parsed['layout'],
-                'rows' => $parsed['rows'],
-                'items' => count($parsed['items']),
-                'months' => count($parsed['months']),
-            ];
+            $fileMeta[] = $this->buildFileMeta($file, $parsed, 'grp');
 
             foreach ($parsed['warnings'] as $warning) {
                 $warnings[] = $file['name'] . ': ' . $warning;
@@ -492,6 +602,90 @@ class YeidPoAdvanceService
         }
 
         return $months;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function makeShiftedMonthRange(string $startMonth, int $offsetDays, int $count): array
+    {
+        $start = Carbon::createFromFormat('Y-m-d', $startMonth . '-01')->startOfDay();
+
+        if ($offsetDays > 0) {
+            $start->addDays($offsetDays);
+        }
+
+        $start->startOfMonth();
+        $months = [];
+
+        for ($index = 0; $index < $count; $index++) {
+            $months[] = $start->copy()->addMonthsNoOverflow($index)->format('Y-m');
+        }
+
+        return $months;
+    }
+
+    /**
+     * Prefer the date encoded in STX Forecast data_YYYYMMDD.xlsx over the
+     * filesystem modification time, which can be newer for an older forecast.
+     *
+     * @param  array<int, array{path: string, relative: string, name: string, mtime: int, size: int}>  $files
+     * @return array{path: string, relative: string, name: string, mtime: int, size: int}
+     */
+    private function newestForecastFile(array $files): array
+    {
+        $forecastOnly = array_values(array_filter($files, function (array $file): bool {
+            return stripos($file['name'] ?? '', 'STX Forecast') !== false;
+        }));
+
+        if ($forecastOnly !== []) {
+            $files = $forecastOnly;
+        }
+
+        usort($files, function (array $a, array $b): int {
+            $aDate = $this->forecastDateFromName($a['name'] ?? '');
+            $bDate = $this->forecastDateFromName($b['name'] ?? '');
+
+            if ($aDate !== null && $bDate !== null && $aDate !== $bDate) {
+                return $aDate <=> $bDate;
+            }
+
+            return ($a['mtime'] ?? 0) <=> ($b['mtime'] ?? 0);
+        });
+
+        $newest = end($files);
+
+        return $newest !== false ? $newest : $files[0];
+    }
+
+    private function forecastDateFromName(string $name): ?int
+    {
+        if (preg_match('/_(\d{8})(?:\D|$)/', $name, $match)) {
+            return (int) $match[1];
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array{path: string, relative: string, name: string, mtime: int, size: int}  $file
+     * @param  array<string, mixed>  $parsed
+     * @return array<string, mixed>
+     */
+    private function buildFileMeta(array $file, array $parsed, string $source): array
+    {
+        return [
+            'name' => $file['name'],
+            'relative' => $file['relative'],
+            'size' => $file['size'],
+            'modified_at' => $file['mtime'] > 0 ? date('c', $file['mtime']) : null,
+            'sheet' => $parsed['sheet'],
+            'layout' => $parsed['layout'],
+            'rows' => $parsed['rows'],
+            'items' => count($parsed['items']),
+            'months' => count($parsed['months']),
+            'source' => $source,
+        ];
     }
 
     /**
@@ -730,7 +924,7 @@ class YeidPoAdvanceService
      * @param  array<int, string>  $monthKeys
      * @return array<int, array<string, mixed>>
      */
-    private function buildColumns(array $monthKeys, Carbon $asOf, Carbon $mrpReceived): array
+    private function buildColumns(array $monthKeys, array $poMonthKeys, Carbon $asOf, Carbon $mrpReceived): array
     {
         $columns = [
             ['key' => 'no', 'label' => 'NO', 'type' => 'index', 'align' => 'center'],
@@ -777,7 +971,7 @@ class YeidPoAdvanceService
         $columns[] = ['key' => 'total_cpo_fc', 'label' => 'TOTAL CPO + FC', 'type' => 'number', 'align' => 'right'];
         $columns[] = ['key' => 'bal_stock', 'label' => 'BAL STOCK', 'type' => 'number', 'align' => 'right'];
 
-        foreach ($monthKeys as $monthKey) {
+        foreach ($poMonthKeys as $monthKey) {
             $columns[] = [
                 'key' => $this->monthField('po', $monthKey),
                 'label' => $this->monthLabel($monthKey),
