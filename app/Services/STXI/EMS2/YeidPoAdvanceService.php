@@ -619,7 +619,7 @@ class YeidPoAdvanceService
         $start = Carbon::createFromFormat('Y-m-d', $startMonth . '-01')->startOfDay();
 
         if ($offsetDays > 0) {
-            $start->addDays($offsetDays);
+            $start->subDays($offsetDays);
         }
 
         $start->startOfMonth();

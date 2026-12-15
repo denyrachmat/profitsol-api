@@ -34,7 +34,7 @@ Both endpoints accept JSON or `application/x-www-form-urlencoded` (the CMS dispa
 | `fc_month` | yes | Number of FC month columns to display, `1..36` |
 | `forecast_files` | conditionally | `STX Forecast data_YYYYMMDD.xlsx` file(s). Provides the FC columns. |
 | `grp_files` | conditionally | GRP file(s). Required only when `fc_month` exceeds the forecast file's month columns. |
-| `po_eta_offset_days` | no | Days added to the first FC month to start the PO ETA section. Default `75`. |
+| `po_eta_offset_days` | no | Days subtracted from the first FC month to start the PO ETA section. Default `75`. |
 | `as_of_date` | no | Date used in the `STX-I STOCK` / `OST PO` headers and for `ISSUE PO = as_of + SUP LT`. Defaults to today. |
 | `mrp_received` | no | Date used in the `FC ORDER TO STX (MRP RECEIVED ...)` header. Defaults to `as_of_date`. |
 | `duplicate_strategy` | no | `latest` (default) or `sum` when the same item/month exists in multiple GRP files. |
@@ -94,8 +94,9 @@ When multiple forecast files are selected, the `_YYYYMMDD` filename date decides
 
 ### PO QTY ETA HHE
 
-- The PO ETA month section starts at `first FC month + po_eta_offset_days` (default 75), then runs monthly for the same number of columns as FC.
-- Example: FC starts Jan-27; `Jan-01 + 75 days = Mar-17`; PO ETA columns start `Mar-27`.
+- The PO ETA month section starts at `first FC month - po_eta_offset_days` (default 75), then runs monthly for the same number of columns as FC.
+- Example: FC starts Jan-27; `Jan-01 - 75 days = Oct-18`; PO ETA columns start `Oct-26`.
+- With 8 FC months (`Jan-27`..`Aug-27`) and a 75-day offset, PO ETA columns are `Oct-26`..`May-27`.
 - For each item with `bal_stock < 0`, the API places **one MOQ** in each PO ETA month, starting from the **last** ETA month and walking backwards.
 - It stops as soon as the cumulative PO quantity is greater than or equal to the shortage.
 - If `MOQ × PO month count` is still less than the shortage, the remaining shortage is left unfilled.
@@ -140,7 +141,7 @@ All source queries use `PPO2_BSGRP` / `ITRN_BSGRP` / `SSO2_BSGRP = SME3IIZMRI` o
       "forecast_months": 6,
       "po_eta_offset_days": 75,
       "months": [{"key": "2027-01", "label": "Jan-27"}],
-      "po_months": [{"key": "2027-03", "label": "Mar-27"}],
+      "po_months": [{"key": "2026-10", "label": "Oct-26"}],
       "files": [{"name": "...xlsx", "sheet": "Sheet1", "layout": "stx_latest", "items": 394, "source": "stx_forecast"}],
       "warnings": [],
       "row_count": 465
@@ -162,7 +163,7 @@ All source queries use `PPO2_BSGRP` / `ITRN_BSGRP` / `SSO2_BSGRP = SME3IIZMRI` o
         "fc_2027_01": 0,
         "total_cpo_fc": 159000,
         "bal_stock": -159000,
-        "po_2027_10": 201000,
+        "po_2027_05": 201000,
         "total_po": 201000,
         "remark": ""
       }
