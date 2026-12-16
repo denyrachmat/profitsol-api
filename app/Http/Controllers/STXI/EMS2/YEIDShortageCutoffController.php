@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 use PhpOffice\PhpSpreadsheet\Style\Border;
@@ -444,13 +445,53 @@ class YEIDShortageCutoffController extends Controller
 
     private function assertOriginalTemplate(Worksheet $sheet): void
     {
-        foreach (['T6', 'U6', 'V6', 'W6'] as $coordinate) {
-            if (stripos((string) $sheet->getCell($coordinate)->getValue(), 'BALANCE STOCK') === false) {
-                throw ValidationException::withMessages([
-                    'file' => 'Please upload the original YEID shortage workbook without the Minus Cutoff Date columns.',
-                ]);
+        $expected = ['T6', 'U6', 'V6', 'W6'];
+        $mismatches = [];
+
+        foreach ($expected as $coordinate) {
+            $value = trim((string) $sheet->getCell($coordinate)->getValue());
+
+            if (stripos($value, 'BALANCE STOCK') === false) {
+                $found = $value === '' ? 'empty' : '"'.$value.'"';
+                $mismatches[] = $coordinate.' (expected "BALANCE STOCK", found '.$found.')';
             }
         }
+
+        if (empty($mismatches)) {
+            return;
+        }
+
+        $lastColumn = max(
+            Coordinate::columnIndexFromString($sheet->getHighestColumn()),
+            Coordinate::columnIndexFromString('W')
+        );
+        $foundBalanceColumns = [];
+
+        for ($index = 1; $index <= $lastColumn; $index++) {
+            $column = Coordinate::stringFromColumnIndex($index);
+            $coordinate = $column.self::HEADER_ROW;
+            $value = trim((string) $sheet->getCell($coordinate)->getValue());
+
+            if (
+                $value !== ''
+                && stripos($value, 'BALANCE STOCK') !== false
+                && ! in_array($coordinate, $expected, true)
+            ) {
+                $foundBalanceColumns[] = $coordinate.' ("'.$value.'")';
+            }
+        }
+
+        $message = 'Workbook template structure is not the same. Row 6 mismatches: '.implode('; ', $mismatches).'.';
+
+        if (! empty($foundBalanceColumns)) {
+            $message .= ' Found "BALANCE STOCK" header in different column(s): '.implode(', ', $foundBalanceColumns).'.';
+        }
+
+        $message .= ' Please upload the original YEID shortage workbook using the correct template without the Minus Cutoff Date columns.';
+
+        throw ValidationException::withMessages([
+            'file' => $message,
+        ]);
     }
 
     private function resolveMonthMeta(Worksheet $sheet): array
