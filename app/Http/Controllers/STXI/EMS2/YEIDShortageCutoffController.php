@@ -87,7 +87,7 @@ class YEIDShortageCutoffController extends Controller
             ]);
         }
 
-        $this->assertOriginalTemplate($sheet);
+        $layout = $this->resolveLayout($sheet);
 
         try {
             $disk = $this->installDisk('ems2_yeid_root');
@@ -102,19 +102,17 @@ class YEIDShortageCutoffController extends Controller
 
         $reader = app(SpreadsheetReaderService::class);
         $forecasts = [];
-        foreach (['NOV', 'DEC', 'JAN'] as $month) {
+        foreach ($layout['forecastMonths'] as $month) {
             $forecasts[$month] = isset($monthFiles[$month])
                 ? $this->readMonthFile($reader, $disk->path($monthFiles[$month]))
                 : null;
         }
 
-        foreach (['U', 'W', 'Y', 'AA'] as $column) {
-            $sheet->insertNewColumnBefore($column, 1);
-        }
-
-        $meta = $this->resolveMonthMeta($sheet);
-        $cpoOpen = $this->openCpoUpTo($meta['OCT']['year'], $meta['OCT']['month']);
-        $this->prepareDateColumns($sheet, $meta);
+        $layout = $this->insertDateColumns($sheet, $layout);
+        $months = $layout['months'];
+        $firstMonth = $months[0];
+        $cpoOpen = $this->openCpoUpTo($firstMonth['year'], $firstMonth['month']);
+        $this->prepareDateColumns($sheet, $months);
 
         $lastRow = $sheet->getHighestRow();
         for ($row = self::FIRST_DATA_ROW; $row <= $lastRow; $row++) {
@@ -124,33 +122,27 @@ class YEIDShortageCutoffController extends Controller
             }
 
             $itemKey = $this->normalizeItem($item);
+            $running = $this->cellNumber($sheet, $layout['logicalStockCol'].$row);
 
-            $l = $this->cellNumber($sheet, 'L'.$row);
-            $m = $this->cellNumber($sheet, 'M'.$row);
-            $n = $this->cellNumber($sheet, 'N'.$row);
-            $o = $this->cellNumber($sheet, 'O'.$row);
-            $p = $this->cellNumber($sheet, 'P'.$row);
-            $q = $this->cellNumber($sheet, 'Q'.$row);
-            $r = $this->cellNumber($sheet, 'R'.$row);
+            foreach ($months as $index => $info) {
+                $startBalance = $running;
+                $demand = 0.0;
 
-            $t = $l - $m;
-            $v = $t - ($n + $o);
-            $x = $v - $p;
-            $z = $x - ($q + $r);
+                foreach ($info['demandCols'] as $column) {
+                    $demand += $this->cellNumber($sheet, $column.$row);
+                }
 
-            $balances = ['OCT' => $t, 'NOV' => $v, 'DEC' => $x, 'JAN' => $z];
-            $starts = ['OCT' => $l, 'NOV' => $t, 'DEC' => $v, 'JAN' => $x];
-
-            foreach ($meta as $month => $info) {
+                $endBalance = $startBalance - $demand;
+                $running = $endBalance;
                 $dateCell = $info['dateCol'].$row;
 
-                if ($balances[$month] >= 0) {
+                if ($endBalance >= 0) {
                     $sheet->setCellValue($dateCell, '-');
 
                     continue;
                 }
 
-                if ($month === 'OCT') {
+                if ($index === 0) {
                     $daily = $cpoOpen[$item] ?? $cpoOpen[$itemKey] ?? [];
 
                     if (empty($daily)) {
@@ -159,7 +151,7 @@ class YEIDShortageCutoffController extends Controller
                         continue;
                     }
 
-                    $date = $this->cpoCutoffDate($daily, $starts[$month]);
+                    $date = $this->cpoCutoffDate($daily, $startBalance);
 
                     if ($date === null) {
                         $sheet->setCellValue($dateCell, '-');
@@ -172,7 +164,7 @@ class YEIDShortageCutoffController extends Controller
                     continue;
                 }
 
-                $forecast = $forecasts[$month];
+                $forecast = $forecasts[$info['abbr']] ?? null;
                 if ($forecast === null) {
                     $sheet->setCellValue($dateCell, '-');
 
@@ -187,7 +179,7 @@ class YEIDShortageCutoffController extends Controller
 
                 $date = $this->cutoffDate(
                     $forecast['items'][$itemKey],
-                    $starts[$month],
+                    $startBalance,
                     $info['month'],
                     $info['year']
                 );
@@ -202,8 +194,8 @@ class YEIDShortageCutoffController extends Controller
             }
         }
 
-        $mismatchRows = $this->buildMismatchRows($sheet, $lastRow, $forecasts);
-        $this->writeMismatchSheet($spreadsheet, $mismatchRows);
+        $mismatchRows = $this->buildMismatchRows($sheet, $lastRow, $forecasts, $layout);
+        $this->writeMismatchSheet($spreadsheet, $mismatchRows, $layout);
         $spreadsheet->setActiveSheetIndex(0);
 
         $tempBase = tempnam(sys_get_temp_dir(), 'yeid_shortage_');
@@ -443,91 +435,344 @@ class YEIDShortageCutoffController extends Controller
         return array_values(array_unique($relative));
     }
 
-    private function assertOriginalTemplate(Worksheet $sheet): void
+    private function resolveLayout(Worksheet $sheet): array
     {
-        $expected = ['T6', 'U6', 'V6', 'W6'];
-        $mismatches = [];
-
-        foreach ($expected as $coordinate) {
-            $value = trim((string) $sheet->getCell($coordinate)->getValue());
-
-            if (stripos($value, 'BALANCE STOCK') === false) {
-                $found = $value === '' ? 'empty' : '"'.$value.'"';
-                $mismatches[] = $coordinate.' (expected "BALANCE STOCK", found '.$found.')';
-            }
-        }
-
-        if (empty($mismatches)) {
-            return;
-        }
-
-        $lastColumn = max(
+        $lastColIndex = max(
             Coordinate::columnIndexFromString($sheet->getHighestColumn()),
-            Coordinate::columnIndexFromString('W')
+            Coordinate::columnIndexFromString('AA')
         );
-        $foundBalanceColumns = [];
+        $headers = [];
 
-        for ($index = 1; $index <= $lastColumn; $index++) {
+        for ($index = 1; $index <= $lastColIndex; $index++) {
             $column = Coordinate::stringFromColumnIndex($index);
-            $coordinate = $column.self::HEADER_ROW;
-            $value = trim((string) $sheet->getCell($coordinate)->getValue());
+            $headers[$column] = trim((string) $sheet->getCell($column.self::HEADER_ROW)->getValue());
+        }
 
-            if (
-                $value !== ''
-                && stripos($value, 'BALANCE STOCK') !== false
-                && ! in_array($coordinate, $expected, true)
-            ) {
-                $foundBalanceColumns[] = $coordinate.' ("'.$value.'")';
+        foreach ($headers as $header) {
+            if (stripos($header, 'MINUS CUTOFF DATE') !== false) {
+                throw $this->invalidTemplateException(
+                    'The workbook already contains "Minus Cutoff Date" columns.'
+                );
             }
         }
 
-        $message = 'Workbook template structure is not the same. Row 6 mismatches: '.implode('; ', $mismatches).'.';
+        $balanceColumns = [];
 
-        if (! empty($foundBalanceColumns)) {
-            $message .= ' Found "BALANCE STOCK" header in different column(s): '.implode(', ', $foundBalanceColumns).'.';
+        foreach ($headers as $column => $header) {
+            if ($header !== '' && stripos($header, 'BALANCE STOCK') !== false) {
+                $balanceColumns[] = $column;
+            }
+        }
+
+        if (empty($balanceColumns)) {
+            throw $this->invalidTemplateException(
+                'Expected "BALANCE STOCK" headers in row 6 but none were found.'
+            );
+        }
+
+        $previousIndex = null;
+        foreach ($balanceColumns as $column) {
+            $index = Coordinate::columnIndexFromString($column);
+
+            if ($previousIndex !== null && $index !== $previousIndex + 1) {
+                throw $this->invalidTemplateException(
+                    'Balance stock columns must be adjacent in row 6; found in columns '.implode(', ', $balanceColumns).'.'
+                );
+            }
+
+            $previousIndex = $index;
+        }
+
+        $isLegacy = $balanceColumns === ['T', 'U', 'V', 'W'];
+        $currentYear = (int) date('Y');
+        $legacyAbbrs = ['OCT', 'NOV', 'DEC', 'JAN'];
+        $months = [];
+
+        foreach ($balanceColumns as $index => $column) {
+            $parsed = $this->monthYearFromHeader($headers[$column]);
+
+            if ($parsed !== null) {
+                $months[] = [
+                    'abbr' => array_search($parsed[0], self::MONTHS, true),
+                    'month' => $parsed[0],
+                    'year' => $parsed[1],
+                    'label' => $parsed[2],
+                    'balanceCol' => $column,
+                    'demandCols' => [],
+                ];
+
+                continue;
+            }
+
+            if (! $isLegacy || ! isset($legacyAbbrs[$index])) {
+                throw $this->invalidTemplateException(
+                    'Unable to read month/year from BALANCE STOCK header '.$column.self::HEADER_ROW.' ("'.$headers[$column].'").'
+                );
+            }
+
+            $abbr = $legacyAbbrs[$index];
+            $year = $abbr === 'JAN' ? $currentYear + 1 : $currentYear;
+            $months[] = [
+                'abbr' => $abbr,
+                'month' => self::MONTHS[$abbr],
+                'year' => $year,
+                'label' => $abbr."'".substr((string) $year, -2),
+                'balanceCol' => $column,
+                'demandCols' => [],
+            ];
+        }
+
+        $logicalStockCol = null;
+
+        foreach ($headers as $column => $header) {
+            if (stripos($header, 'LOGICAL') !== false) {
+                $logicalStockCol = $column;
+                break;
+            }
+        }
+
+        if ($logicalStockCol === null) {
+            throw $this->invalidTemplateException(
+                'Expected a "TOTAL Logical Stock" column header in row 6.'
+            );
+        }
+
+        $logicalStockIndex = Coordinate::columnIndexFromString($logicalStockCol);
+        $totalDemandCol = null;
+
+        foreach ($headers as $column => $header) {
+            if (Coordinate::columnIndexFromString($column) <= $logicalStockIndex) {
+                continue;
+            }
+
+            if (stripos($header, 'TOTAL DEMAND') !== false) {
+                $totalDemandCol = $column;
+                break;
+            }
+        }
+
+        if ($totalDemandCol === null) {
+            throw $this->invalidTemplateException(
+                'Expected a "TOTAL DEMAND" column header in row 6 after '.$logicalStockCol.'6.'
+            );
+        }
+
+        $demandStartIndex = $logicalStockIndex + 1;
+        $demandEndIndex = Coordinate::columnIndexFromString($totalDemandCol) - 1;
+
+        if ($isLegacy) {
+            $demandCols = [
+                'OCT' => ['M'],
+                'NOV' => ['N', 'O'],
+                'DEC' => ['P'],
+                'JAN' => ['Q', 'R'],
+            ];
+
+            foreach ($months as &$month) {
+                $month['demandCols'] = $demandCols[$month['abbr']] ?? [];
+            }
+            unset($month);
+            $logicalStockCol = 'L';
+
+            $mismatchParts = [
+                ['label' => 'NOV 1st', 'month' => 'NOV', 'originalCols' => ['N'], 'days' => [1, 15], 'remark' => 'NOV 1st bucket mismatch'],
+                ['label' => 'NOV 2nd', 'month' => 'NOV', 'originalCols' => ['O'], 'days' => [16, 31], 'remark' => 'NOV 2nd bucket mismatch'],
+                ['label' => 'DEC', 'month' => 'DEC', 'originalCols' => ['P'], 'days' => null, 'remark' => 'DEC mismatch'],
+                ['label' => 'JAN', 'month' => 'JAN', 'originalCols' => ['Q'], 'days' => null, 'remark' => 'JAN mismatch'],
+            ];
+        } else {
+            $monthLookup = [];
+
+            foreach ($months as $index => $month) {
+                $monthLookup[$month['month'].'-'.$month['year']] = $index;
+            }
+
+            $demandColumnsByMonth = array_fill(0, count($months), []);
+
+            for ($columnIndex = $demandStartIndex; $columnIndex <= $demandEndIndex; $columnIndex++) {
+                $column = Coordinate::stringFromColumnIndex($columnIndex);
+                $header = $headers[$column] ?? '';
+
+                if ($header === '') {
+                    continue;
+                }
+
+                $parsed = $this->lastMonthYearFromHeader($header);
+
+                if ($parsed === null) {
+                    throw $this->invalidTemplateException(
+                        'Unable to determine month/year for YEID DEMAND column '.$column.self::HEADER_ROW.' ("'.$header.'").'
+                    );
+                }
+
+                $lookupKey = $parsed[0].'-'.$parsed[1];
+
+                if (! isset($monthLookup[$lookupKey])) {
+                    throw $this->invalidTemplateException(
+                        'YEID DEMAND column '.$column.self::HEADER_ROW.' ("'.$header.'") does not match any BALANCE STOCK month in row 6.'
+                    );
+                }
+
+                $demandColumnsByMonth[$monthLookup[$lookupKey]][] = [
+                    'col' => $column,
+                    'header' => $header,
+                ];
+            }
+
+            foreach ($months as $index => &$month) {
+                if (empty($demandColumnsByMonth[$index])) {
+                    throw $this->invalidTemplateException(
+                        'No YEID DEMAND column found for '.$month['label'].' between '.$logicalStockCol.self::HEADER_ROW.' and '.$totalDemandCol.self::HEADER_ROW.'.'
+                    );
+                }
+
+                $month['demandCols'] = array_column($demandColumnsByMonth[$index], 'col');
+            }
+            unset($month);
+
+            $firstMonthHasCpo = false;
+
+            foreach ($demandColumnsByMonth[0] as $entry) {
+                if (stripos($entry['header'], 'CPO') !== false) {
+                    $firstMonthHasCpo = true;
+                    break;
+                }
+            }
+
+            if (! $firstMonthHasCpo) {
+                throw $this->invalidTemplateException(
+                    'Expected a CPO column (e.g. "OST CPO DEC\'26") for '.$months[0]['label'].' in the YEID DEMAND section.'
+                );
+            }
+
+            $mismatchParts = [];
+
+            foreach ($months as $index => $month) {
+                if ($index === 0) {
+                    continue;
+                }
+
+                $entries = $demandColumnsByMonth[$index];
+                $bucketParts = [];
+                $allBucketed = count($entries) > 1;
+
+                if ($allBucketed) {
+                    foreach ($entries as $entry) {
+                        if (preg_match('/1st\s*Bucket|Bucket\s*1/i', $entry['header'])) {
+                            $bucketParts[] = [
+                                'suffix' => '1st',
+                                'days' => [1, 15],
+                            ];
+                        } elseif (preg_match('/2nd\s*Bucket|Bucket\s*2/i', $entry['header'])) {
+                            $bucketParts[] = [
+                                'suffix' => '2nd',
+                                'days' => [16, 31],
+                            ];
+                        } else {
+                            $allBucketed = false;
+                            break;
+                        }
+                    }
+                }
+
+                if ($allBucketed) {
+                    foreach ($entries as $entryIndex => $entry) {
+                        $suffix = $bucketParts[$entryIndex]['suffix'];
+                        $mismatchParts[] = [
+                            'label' => $month['abbr'].' '.$suffix,
+                            'month' => $month['abbr'],
+                            'originalCols' => [$entry['col']],
+                            'days' => $bucketParts[$entryIndex]['days'],
+                            'remark' => $month['abbr'].' '.$suffix.' bucket mismatch',
+                        ];
+                    }
+                } else {
+                    $mismatchParts[] = [
+                        'label' => $month['abbr'],
+                        'month' => $month['abbr'],
+                        'originalCols' => array_column($entries, 'col'),
+                        'days' => null,
+                        'remark' => $month['abbr'].' mismatch',
+                    ];
+                }
+            }
+        }
+
+        $forecastMonths = [];
+
+        foreach ($months as $index => $month) {
+            if ($index > 0) {
+                $forecastMonths[] = $month['abbr'];
+            }
+        }
+
+        return [
+            'legacy' => $isLegacy,
+            'logicalStockCol' => $logicalStockCol,
+            'months' => $months,
+            'mismatchParts' => $mismatchParts,
+            'forecastMonths' => array_values(array_unique($forecastMonths)),
+        ];
+    }
+
+    private function invalidTemplateException(string $detail = ''): ValidationException
+    {
+        $message = 'Workbook template structure is not the same.';
+
+        if ($detail !== '') {
+            $message .= ' '.$detail;
         }
 
         $message .= ' Please upload the original YEID shortage workbook using the correct template without the Minus Cutoff Date columns.';
 
-        throw ValidationException::withMessages([
+        return ValidationException::withMessages([
             'file' => $message,
         ]);
     }
 
-    private function resolveMonthMeta(Worksheet $sheet): array
+    private function lastMonthYearFromHeader($value): ?array
     {
-        $meta = [
-            'OCT' => ['dateCol' => 'U', 'balanceCol' => 'T', 'month' => 10],
-            'NOV' => ['dateCol' => 'W', 'balanceCol' => 'V', 'month' => 11],
-            'DEC' => ['dateCol' => 'Y', 'balanceCol' => 'X', 'month' => 12],
-            'JAN' => ['dateCol' => 'AA', 'balanceCol' => 'Z', 'month' => 1],
-        ];
-
-        $currentYear = (int) date('Y');
-
-        foreach ($meta as $abbr => &$info) {
-            $parsed = $this->monthYearFromHeader(
-                $sheet->getCell($info['balanceCol'].self::HEADER_ROW)->getValue()
-            );
-
-            if ($parsed !== null) {
-                $info['year'] = $parsed[1];
-                $info['label'] = $parsed[2];
-            } else {
-                $info['year'] = $abbr === 'JAN' ? $currentYear + 1 : $currentYear;
-                $info['label'] = $abbr."'".substr((string) $info['year'], -2);
-            }
+        if (! preg_match_all('/(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\s*\'?\s*(\d{2,4})/i', (string) $value, $matches, PREG_SET_ORDER)) {
+            return null;
         }
-        unset($info);
 
-        return $meta;
+        $match = end($matches);
+        $abbr = strtoupper($match[1]);
+        $year = (int) $match[2];
+
+        if ($year < 100) {
+            $year += 2000;
+        }
+
+        return [
+            self::MONTHS[$abbr] ?? null,
+            $year,
+            $abbr."'".substr((string) $year, -2),
+        ];
     }
 
-    private function prepareDateColumns(Worksheet $sheet, array $meta): void
+    private function insertDateColumns(Worksheet $sheet, array $layout): array
+    {
+        foreach ($layout['months'] as $index => &$month) {
+            $originalIndex = Coordinate::columnIndexFromString($month['balanceCol']);
+            $currentIndex = $originalIndex + $index;
+            $insertAt = $currentIndex + 1;
+
+            $sheet->insertNewColumnBefore(Coordinate::stringFromColumnIndex($insertAt), 1);
+
+            $month['balanceCol'] = Coordinate::stringFromColumnIndex($currentIndex);
+            $month['dateCol'] = Coordinate::stringFromColumnIndex($insertAt);
+        }
+        unset($month);
+
+        return $layout;
+    }
+
+    private function prepareDateColumns(Worksheet $sheet, array $months): void
     {
         $lastRow = $sheet->getHighestRow();
 
-        foreach ($meta as $info) {
+        foreach ($months as $info) {
             $dateCol = $info['dateCol'];
             $balanceCol = $info['balanceCol'];
 
@@ -847,8 +1092,17 @@ class YEIDShortageCutoffController extends Controller
         return null;
     }
 
-    private function buildMismatchRows(Worksheet $sheet, int $lastRow, array $forecasts): array
+    private function buildMismatchRows(Worksheet $sheet, int $lastRow, array $forecasts, array $layout): array
     {
+        $parts = $layout['mismatchParts'];
+        $partMonths = [];
+
+        foreach ($parts as $part) {
+            if (! in_array($part['month'], $partMonths, true)) {
+                $partMonths[] = $part['month'];
+            }
+        }
+
         $rows = [];
 
         for ($row = self::FIRST_DATA_ROW; $row <= $lastRow; $row++) {
@@ -859,107 +1113,86 @@ class YEIDShortageCutoffController extends Controller
 
             $itemKey = $this->normalizeItem($item);
             $maker = (string) $sheet->getCell('C'.$row)->getValue();
+            $partValues = [];
 
-            $n = $this->cellNumber($sheet, 'N'.$row);
-            $o = $this->cellNumber($sheet, 'O'.$row);
-            $p = $this->cellNumber($sheet, 'P'.$row);
-            $q = $this->cellNumber($sheet, 'Q'.$row);
+            foreach ($parts as $partIndex => $part) {
+                $original = 0.0;
 
-            $novForecast = $forecasts['NOV'] ?? null;
-            $decForecast = $forecasts['DEC'] ?? null;
-            $janForecast = $forecasts['JAN'] ?? null;
+                foreach ($part['originalCols'] as $column) {
+                    $original += $this->cellNumber($sheet, $column.$row);
+                }
 
-            $novDaily = $novForecast['items'][$itemKey] ?? null;
-            $decDaily = $decForecast['items'][$itemKey] ?? null;
-            $janDaily = $janForecast['items'][$itemKey] ?? null;
+                $forecastData = $forecasts[$part['month']] ?? null;
+                $daily = $forecastData['items'][$itemKey] ?? null;
+                $forecast = 0.0;
 
-            $nov1 = 0.0;
-            $nov2 = 0.0;
+                if ($daily !== null) {
+                    foreach ($daily as $day => $qty) {
+                        if ($part['days'] !== null && ($day < $part['days'][0] || $day > $part['days'][1])) {
+                            continue;
+                        }
 
-            if ($novDaily !== null) {
-                foreach ($novDaily as $day => $qty) {
-                    if ($day <= 15) {
-                        $nov1 += $qty;
-                    } else {
-                        $nov2 += $qty;
+                        $forecast += $qty;
                     }
                 }
+
+                $partValues[$partIndex] = [
+                    'original' => $original,
+                    'forecast' => $forecast,
+                    'diff' => $forecast - $original,
+                ];
             }
-
-            $decTotal = $decDaily !== null ? array_sum($decDaily) : 0.0;
-            $janTotal = $janDaily !== null ? array_sum($janDaily) : 0.0;
-
-            $d1 = $nov1 - $n;
-            $d2 = $nov2 - $o;
-            $d3 = $decTotal - $p;
-            $d4 = $janTotal - $q;
 
             $remarks = [];
 
-            if ($novForecast === null) {
-                if ($n != 0 || $o != 0) {
-                    $remarks[] = 'NOV.xls not found';
+            foreach ($partMonths as $month) {
+                $anyOriginal = false;
+
+                foreach ($parts as $partIndex => $part) {
+                    if ($part['month'] === $month && $partValues[$partIndex]['original'] != 0.0) {
+                        $anyOriginal = true;
+                        break;
+                    }
                 }
-            } elseif ($novDaily === null && ($n != 0 || $o != 0)) {
-                $remarks[] = 'Item not found in NOV.xls';
+
+                $forecastData = $forecasts[$month] ?? null;
+                $daily = $forecastData['items'][$itemKey] ?? null;
+
+                if ($forecastData === null) {
+                    if ($anyOriginal) {
+                        $remarks[] = $month.'.xls not found';
+                    }
+                } elseif ($daily === null && $anyOriginal) {
+                    $remarks[] = 'Item not found in '.$month.'.xls';
+                }
             }
 
-            if ($decForecast === null) {
-                if ($p != 0) {
-                    $remarks[] = 'DEC.xls not found';
+            foreach ($parts as $partIndex => $part) {
+                if (abs($partValues[$partIndex]['diff']) > 1e-9) {
+                    $remarks[] = $part['remark'];
                 }
-            } elseif ($decDaily === null && $p != 0) {
-                $remarks[] = 'Item not found in DEC.xls';
-            }
-
-            if ($janForecast === null) {
-                if ($q != 0) {
-                    $remarks[] = 'JAN.xls not found';
-                }
-            } elseif ($janDaily === null && $q != 0) {
-                $remarks[] = 'Item not found in JAN.xls';
-            }
-
-            if (abs($d1) > 1e-9) {
-                $remarks[] = 'NOV 1st bucket mismatch';
-            }
-            if (abs($d2) > 1e-9) {
-                $remarks[] = 'NOV 2nd bucket mismatch';
-            }
-            if (abs($d3) > 1e-9) {
-                $remarks[] = 'DEC mismatch';
-            }
-            if (abs($d4) > 1e-9) {
-                $remarks[] = 'JAN mismatch';
             }
 
             if (empty($remarks)) {
                 continue;
             }
 
-            $rows[] = [
-                $item,
-                $maker,
-                $n,
-                $nov1,
-                $d1,
-                $o,
-                $nov2,
-                $d2,
-                $p,
-                $decTotal,
-                $d3,
-                $q,
-                $janTotal,
-                $d4,
-                implode('; ', $remarks),
-            ];
+            $rowValues = [$item, $maker];
+
+            foreach ($partValues as $values) {
+                $rowValues[] = $values['original'];
+                $rowValues[] = $values['forecast'];
+                $rowValues[] = $values['diff'];
+            }
+
+            $rowValues[] = implode('; ', $remarks);
+            $rows[] = $rowValues;
         }
 
         return $rows;
     }
 
-    private function writeMismatchSheet($spreadsheet, array $rows): void
+    private function writeMismatchSheet($spreadsheet, array $rows, array $layout): void
     {
         $existing = $spreadsheet->getSheetByName(self::MISMATCH_SHEET);
         if ($existing !== null) {
@@ -969,23 +1202,15 @@ class YEIDShortageCutoffController extends Controller
         $sheet = $spreadsheet->createSheet();
         $sheet->setTitle(self::MISMATCH_SHEET);
 
-        $headers = [
-            'Item',
-            'Maker P/N',
-            'NOV 1st Original',
-            'NOV 1st Forecast',
-            'NOV 1st Diff',
-            'NOV 2nd Original',
-            'NOV 2nd Forecast',
-            'NOV 2nd Diff',
-            'DEC Original',
-            'DEC Forecast',
-            'DEC Diff',
-            'JAN Original',
-            'JAN Forecast',
-            'JAN Diff',
-            'Remarks',
-        ];
+        $headers = ['Item', 'Maker P/N'];
+
+        foreach ($layout['mismatchParts'] as $part) {
+            $headers[] = $part['label'].' Original';
+            $headers[] = $part['label'].' Forecast';
+            $headers[] = $part['label'].' Diff';
+        }
+
+        $headers[] = 'Remarks';
 
         $sheet->fromArray($headers, null, 'A1');
         if (! empty($rows)) {
@@ -993,43 +1218,40 @@ class YEIDShortageCutoffController extends Controller
         }
 
         $lastRow = 1 + count($rows);
+        $lastCol = Coordinate::stringFromColumnIndex(count($headers));
+        $lastNumberCol = Coordinate::stringFromColumnIndex(max(3, count($headers) - 1));
 
-        $sheet->getStyle('A1:O1')->getFont()->setBold(true)->getColor()->setRGB('FFFFFF');
-        $sheet->getStyle('A1:O1')->getFill()
+        $sheet->getStyle('A1:'.$lastCol.'1')->getFont()->setBold(true)->getColor()->setRGB('FFFFFF');
+        $sheet->getStyle('A1:'.$lastCol.'1')->getFill()
             ->setFillType(Fill::FILL_SOLID)
             ->getStartColor()
             ->setRGB('1F4E78');
 
-        $sheet->getStyle('A1:O'.$lastRow)->getBorders()
+        $sheet->getStyle('A1:'.$lastCol.$lastRow)->getBorders()
             ->getAllBorders()
             ->setBorderStyle(Border::BORDER_THIN);
 
-        if ($lastRow >= 2) {
-            $sheet->getStyle('C2:N'.$lastRow)
+        if ($lastRow >= 2 && count($headers) > 3) {
+            $sheet->getStyle('C2:'.$lastNumberCol.$lastRow)
                 ->getNumberFormat()
                 ->setFormatCode('#,##0;[Red]-#,##0');
         }
 
         $sheet->freezePane('A2');
-        $sheet->setAutoFilter('A1:O'.$lastRow);
+        $sheet->setAutoFilter('A1:'.$lastCol.$lastRow);
 
         $widths = [
             'A' => 22,
             'B' => 18,
-            'C' => 14,
-            'D' => 14,
-            'E' => 12,
-            'F' => 14,
-            'G' => 14,
-            'H' => 12,
-            'I' => 14,
-            'J' => 14,
-            'K' => 12,
-            'L' => 14,
-            'M' => 14,
-            'N' => 12,
-            'O' => 55,
         ];
+
+        $columnIndex = 3;
+        foreach ($layout['mismatchParts'] as $part) {
+            $widths[Coordinate::stringFromColumnIndex($columnIndex++)] = 14;
+            $widths[Coordinate::stringFromColumnIndex($columnIndex++)] = 14;
+            $widths[Coordinate::stringFromColumnIndex($columnIndex++)] = 12;
+        }
+        $widths[$lastCol] = 55;
 
         foreach ($widths as $column => $width) {
             $sheet->getColumnDimension($column)->setWidth($width);
