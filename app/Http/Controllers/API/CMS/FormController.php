@@ -1310,12 +1310,18 @@ class FormController extends BaseController
                 ]);
             }, array_keys($hasilAPICall));
 
-            if (
-                count(array_filter($apiCallsList, function ($item) {
-                    return isset($item['status']) && $item['status'] === true;
-                })) !== count($apiCallsList)
-            ) {
-                return $this->handleError('One or more API calls failed during form submission, cancel the operation.', [
+            $failedApiCalls = array_values(array_filter($apiCallsList, function ($item) {
+                return !(isset($item['status']) && $item['status'] === true);
+            }));
+
+            if ($failedApiCalls !== []) {
+                $firstFailed = $failedApiCalls[0] ?? [];
+                $failureMessage = trim((string) ($firstFailed['message'] ?? ''));
+                if ($failureMessage === '') {
+                    $failureMessage = 'One or more API calls failed during form submission, cancel the operation.';
+                }
+
+                return $this->handleError($failureMessage, [
                     'apiCalls' => $apiCallsList
                 ]);
             }
@@ -1759,6 +1765,7 @@ class FormController extends BaseController
             'total_items' => (int) $submission->total_items,
             'completed_items' => (int) $submission->completed_items,
             'failed_items' => (int) $submission->failed_items,
+            'last_error' => $submission->last_error,
             'created_at' => optional($submission->created_at)->toIso8601String(),
             'started_at' => optional($submission->started_at)->toIso8601String(),
             'completed_at' => optional($submission->completed_at)->toIso8601String(),
@@ -4853,6 +4860,7 @@ PROMPT;
             $dataAnswers = array_merge($dataAnswers, $request->params);
         }
         $client = new \GuzzleHttp\Client();
+        $options = [];
 
         try {
             $options = [
@@ -4861,6 +4869,7 @@ PROMPT;
                 'timeout' => 60,
                 'connect_timeout' => 30,
                 'allow_redirects' => true,
+                'http_errors' => false,
             ];
 
             if ($request->isDownload) {
@@ -4912,7 +4921,29 @@ PROMPT;
                 $options,
             );
 
-            logger('API request to ' . $apiUrl . ' completed with status ' . $response->getStatusCode());
+            $statusCode = $response->getStatusCode();
+            logger('API request to ' . $apiUrl . ' completed with status ' . $statusCode);
+
+            if ($statusCode < 200 || $statusCode >= 300) {
+                $errorBody = '';
+
+                if ($request->isDownload && !empty($options['sink'])) {
+                    $sinkPath = $options['sink'];
+                    if (is_file($sinkPath)) {
+                        $errorBody = (string) @file_get_contents($sinkPath);
+                        @unlink($sinkPath);
+                    }
+                }
+
+                if ($errorBody === '') {
+                    $errorBody = (string) $response->getBody();
+                }
+
+                return array_merge(
+                    ['request' => $request->all()],
+                    $this->apiErrorPayload($errorBody, $statusCode)
+                );
+            }
 
             if ($request->isDownload) {
                 // The HEAD probe often can't report the type (POST-only endpoints
@@ -4930,8 +4961,22 @@ PROMPT;
                     return [
                         'status' => false,
                         'message' => 'The API returned an HTML page instead of a file. Verify the API URL and request headers.',
-                        'status_code' => $response->getStatusCode(),
+                        'status_code' => $statusCode,
                     ];
+                }
+
+                if (strpos($responseContentType, 'application/json') !== false) {
+                    $jsonBody = is_file($sinkPath) ? (string) @file_get_contents($sinkPath) : '';
+                    $decodedJson = json_decode($jsonBody, true);
+
+                    if (is_array($decodedJson) && (($decodedJson['status'] ?? null) === false)) {
+                        @unlink($sinkPath);
+
+                        return array_merge(
+                            ['request' => $request->all()],
+                            $this->apiErrorPayload($jsonBody, $statusCode)
+                        );
+                    }
                 }
 
                 $remoteName = null;
@@ -4966,16 +5011,30 @@ PROMPT;
                 ]);
             }
 
+            $bodyContents = (string) $response->getBody()->getContents();
+            $decodedResponse = json_decode($bodyContents, true);
+
+            if (is_array($decodedResponse) && (($decodedResponse['status'] ?? null) === false)) {
+                return array_merge(
+                    ['request' => $request->all()],
+                    $this->apiErrorPayload($bodyContents, $statusCode)
+                );
+            }
+
             $response = [
                 'status' => true,
                 'message' => 'API request sent successfully',
-                'response' => json_decode($response->getBody()->getContents(), true),
-                'status_code' => $response->getStatusCode()
+                'response' => $decodedResponse,
+                'status_code' => $statusCode
             ];
-        } catch (\GuzzleHttp\Exception\RequestException $e) {
+        } catch (\Throwable $e) {
+            if ($request->isDownload && !empty($options['sink']) && is_file($options['sink'])) {
+                @unlink($options['sink']);
+            }
+
             $response = [
                 'status' => false,
-                'message' => 'API request failed',
+                'message' => 'API request failed: ' . $e->getMessage(),
                 'error' => $e->getMessage()
             ];
         }
@@ -4983,6 +5042,67 @@ PROMPT;
         return array_merge([
             'request' => $request->all()
         ], $response);
+    }
+
+    /**
+     * Convert an API error response body into a user-readable failure payload.
+     *
+     * @return array<string, mixed>
+     */
+    private function apiErrorPayload(string $body, int $statusCode): array
+    {
+        $decoded = json_decode(trim($body), true);
+        $message = '';
+        $errors = [];
+
+        if (is_array($decoded)) {
+            $message = trim((string) ($decoded['message'] ?? ''));
+
+            if (isset($decoded['errors']) && is_array($decoded['errors'])) {
+                $errors = $decoded['errors'];
+            }
+
+            $details = [];
+            foreach ($errors as $fieldMessages) {
+                $list = is_array($fieldMessages) ? $fieldMessages : [$fieldMessages];
+                foreach ($list as $detail) {
+                    $text = is_scalar($detail) ? trim((string) $detail) : json_encode($detail);
+                    if ($text !== '') {
+                        $details[] = $text;
+                    }
+                }
+            }
+
+            if (($message === '' || stripos($message, 'validation') !== false) && $details !== []) {
+                $message = implode(' ', $details);
+            } elseif ($message === '' && isset($decoded['error'])) {
+                $message = trim((string) $decoded['error']);
+            }
+        } else {
+            $text = trim((string) preg_replace('/\s+/', ' ', strip_tags($body)));
+            if ($text !== '') {
+                $message = mb_substr($text, 0, 500);
+            }
+        }
+
+        if ($message === '') {
+            $message = 'API request failed (HTTP ' . $statusCode . ')';
+        }
+
+        $payload = [
+            'status' => false,
+            'message' => $message,
+            'status_code' => $statusCode,
+        ];
+
+        if (is_array($decoded)) {
+            $payload['response'] = $decoded;
+            if ($errors !== []) {
+                $payload['errors'] = $errors;
+            }
+        }
+
+        return $payload;
     }
 
     /**
