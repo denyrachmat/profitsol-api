@@ -91,6 +91,11 @@ class RpaBridgeClient
             'X-RPA-Attempt' => (string) max(1, $attempt),
         ];
 
+        $robotName = trim((string) ($hist->prh_robotnm ?: $master->prm_name));
+        if ($robotName !== '') {
+            $headers['X-RPA-Robot'] = $robotName;
+        }
+
         $bridgeKey = (string) config('rpa.bridge_key', '');
         if ($bridgeKey !== '') {
             $headers['X-RPA-Key'] = $bridgeKey;

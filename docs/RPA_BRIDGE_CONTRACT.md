@@ -29,6 +29,7 @@ The callback endpoint also accepts a `status` string:
   - `Accept: application/json`
   - `X-RPA-Job-Id: <portal_rpa_hist.id>`
   - `X-RPA-Attempt: <attempt number, starting at 1>`
+  - `X-RPA-Robot: <prh_robotnm or master prm_name>`
   - `X-RPA-Key: <RPA_BRIDGE_KEY>` (only when configured)
 - Body: the JSON stored in `portal_rpa_hist.prh_command`, with
   `params.id = <portal_rpa_hist.id>` injected when `params` is an object.
