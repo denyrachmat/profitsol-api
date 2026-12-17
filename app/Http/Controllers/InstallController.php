@@ -8,7 +8,9 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\Schema;
 use App\Models\User;
+use App\Models\PORTAL\PortalDomain;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
 
 class InstallController extends Controller
 {
@@ -201,7 +203,17 @@ class InstallController extends Controller
         return view('install.run', [
             'step' => 3,
             'hasUsers' => Schema::hasTable('users') && \App\Models\User::query()->exists(),
+            'hasDomain' => Schema::hasTable('portal_domain') && PortalDomain::query()->exists(),
+            'defaultPrefix' => $this->defaultPrefix(),
         ]);
+    }
+
+    protected function defaultPrefix(): string
+    {
+        $db = (string) env('DB_DATABASE', 'core_idp_core');
+        $prefix = preg_replace('/_core$/i', '', $db);
+
+        return $prefix !== '' ? $prefix : 'portal';
     }
 
     public function execute(Request $request)
@@ -221,6 +233,21 @@ class InstallController extends Controller
                 'admin_password' => 'admin password',
             ]);
             $admin = $data;
+        }
+
+        $hasDomain = Schema::hasTable('portal_domain') && PortalDomain::query()->exists();
+        $domain = null;
+        if (!$hasDomain) {
+            $domain = $request->validate([
+                'pd_name' => 'required|string|max:255',
+                'pd_desc' => 'required|string|max:255',
+                'pd_prefix_db' => 'nullable|string|max:100|alpha_dash',
+                'pd_base_color' => 'nullable|string|max:20',
+                'pd_logo' => 'nullable|file|mimes:png,jpg,jpeg,webp,svg|max:2048',
+            ], [], [
+                'pd_name' => 'domain name',
+                'pd_desc' => 'domain description',
+            ]);
         }
 
         try {
@@ -253,6 +280,33 @@ class InstallController extends Controller
             ]);
             $log[] = '--- first admin created ---';
             $log[] = 'username: '.$user->username.' (id '.$user->id.')';
+        }
+
+        if ($domain !== null) {
+            $prefix = $domain['pd_prefix_db'] ?: $this->defaultPrefix();
+            $logoUrl = null;
+            if ($request->hasFile('pd_logo')) {
+                $file = $request->file('pd_logo');
+                $name = 'branding/install-logo.'.($file->getClientOriginalExtension() ?: 'png');
+                Storage::disk('public')->put($name, file_get_contents($file->getRealPath()));
+                $logoUrl = '/storage/'.$name;
+            }
+            $domainRow = new PortalDomain();
+            $domainRow->p_u_username = $admin['admin_username'] ?? '';
+            $domainRow->pd_name = $domain['pd_name'];
+            $domainRow->pd_desc = $domain['pd_desc'];
+            $domainRow->pd_prefix_db = $prefix;
+            $domainRow->pd_img = $logoUrl;
+            $domainRow->pd_base_color = $domain['pd_base_color'] ?: '#027be3';
+            $domainRow->pd_dbtype = (string) env('DB_DRIVER', 'mysql');
+            $domainRow->pd_host = (string) env('DB_HOST', '127.0.0.1');
+            $domainRow->pd_port = (string) env('DB_PORT', '3306');
+            $domainRow->pd_username = (string) env('DB_USERNAME', '');
+            $domainRow->pd_password = (string) env('DB_PASSWORD', '');
+            $domainRow->pd_is_cms = 0;
+            $domainRow->save();
+            $log[] = '--- domain created ---';
+            $log[] = 'name: '.$domainRow->pd_name.' (id '.$domainRow->id.')';
         }
 
         Installer::markInstalled(['app_url' => env('APP_URL')]);

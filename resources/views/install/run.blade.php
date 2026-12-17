@@ -16,15 +16,15 @@
 @if(!$hasUsers)
 <h3 class="h6 mt-4">First administrator</h3>
 <p class="text-muted small">No users exist yet. This account is created by the installer so you can log in.</p>
-@if(isset($errors) && $errors->any())
-    <div class="alert alert-danger">
-        <ul class="mb-0">@foreach($errors->all() as $e)<li>{{ $e }}</li>@endforeach</ul>
-    </div>
-@endif
 @endif
 
-<form method="POST" action="{{ route('install.execute') }}">
+<form method="POST" action="{{ route('install.execute') }}" enctype="multipart/form-data">
     @csrf
+    @if(isset($errors) && $errors->any())
+        <div class="alert alert-danger">
+            <ul class="mb-0">@foreach($errors->all() as $e)<li>{{ $e }}</li>@endforeach</ul>
+        </div>
+    @endif
     @if(!$hasUsers)
     <div class="row g-2 mb-3">
         <div class="col-md-4">
@@ -42,6 +42,35 @@
         <div class="col-md-4">
             <label class="form-label">Confirm password</label>
             <input type="password" name="admin_password_confirmation" class="form-control" required minlength="8">
+        </div>
+    </div>
+    @endif
+
+    @if(!$hasDomain)
+    <h3 class="h6 mt-4">Portal domain &amp; branding</h3>
+    <p class="text-muted small">Creates the first <code>portal_domain</code> row used by the login page (domain picker, logo, base color). You can add more domains later from Settings → Domain.</p>
+    <div class="row g-2 mb-3">
+        <div class="col-md-4">
+            <label class="form-label">Domain name</label>
+            <input type="text" name="pd_name" class="form-control" value="{{ old('pd_name', 'Portal') }}" required>
+        </div>
+        <div class="col-md-4">
+            <label class="form-label">Domain description</label>
+            <input type="text" name="pd_desc" class="form-control" value="{{ old('pd_desc', 'Main Portal') }}" required>
+        </div>
+        <div class="col-md-4">
+            <label class="form-label">DB prefix</label>
+            <input type="text" name="pd_prefix_db" class="form-control" value="{{ old('pd_prefix_db', $defaultPrefix ?? '') }}" placeholder="core_idp">
+            <div class="form-text">Core DB names ahead of <code>_PORTAL</code>, <code>_AMS</code>, …</div>
+        </div>
+        <div class="col-md-4">
+            <label class="form-label">Base color</label>
+            <input type="text" name="pd_base_color" class="form-control" value="{{ old('pd_base_color', '#027be3') }}" placeholder="#027be3">
+        </div>
+        <div class="col-md-4">
+            <label class="form-label">Logo (png/jpg/webp/svg, max 2 MB)</label>
+            <input type="file" name="pd_logo" class="form-control" accept="image/*">
+            <div class="form-text">Stored in <code>storage/app/public/branding</code>, served through <code>/storage/…</code>.</div>
         </div>
     </div>
     @endif
