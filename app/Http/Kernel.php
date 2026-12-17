@@ -70,5 +70,6 @@ class Kernel extends HttpKernel
         'install.installed' => \App\Http\Middleware\RedirectIfInstalled::class,
         'install.not_installed' => \App\Http\Middleware\RedirectIfNotInstalled::class,
         'portal.admin' => \App\Http\Middleware\EnsurePortalAdmin::class,
+        'rpa.callback' => \App\Http\Middleware\VerifyRpaCallback::class,
     ];
 }

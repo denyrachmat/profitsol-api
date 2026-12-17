@@ -19,6 +19,11 @@ class PortalRPACmdDet extends Model
         'prcd_action',
         'prcd_parentsid',
     ];
+    protected $casts = [
+        'prcd_isactive' => 'boolean',
+        'prcd_order' => 'integer',
+        'prcd_parentsid' => 'integer',
+    ];
 
     public function prcdParent()
     {

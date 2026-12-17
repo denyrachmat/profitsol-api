@@ -90,17 +90,21 @@ When multiple forecast files are selected, the `_YYYYMMDD` filename date decides
 | Z | `bal_stock` | `O - total_cpo_fc` |
 | AA.. | `po_<YYYY_MM>` | PO QTY ETA HHE, computed (see below) |
 | AI | `total_po` | `SUM(PO months)` |
-| AJ | `remark` | `bal_stock > 0 && sup_lt > 132` → `Need to prepare` |
+| AJ | `remark` | `sup_lt > 136` → `Need to prepare` (balance no longer checked) |
 
 ### PO QTY ETA HHE
 
 - The PO ETA month section starts at `first FC month - po_eta_offset_days` (default 75), then runs monthly for the same number of columns as FC.
 - Example: FC starts Jan-27; `Jan-01 - 75 days = Oct-18`; PO ETA columns start `Oct-26`.
 - With 8 FC months (`Jan-27`..`Aug-27`) and a 75-day offset, PO ETA columns are `Oct-26`..`May-27`.
-- For each item with `bal_stock < 0`, the API places **one MOQ** in each PO ETA month, starting from the **last** ETA month and walking backwards.
-- It stops as soon as the cumulative PO quantity is greater than or equal to the shortage.
-- If `MOQ × PO month count` is still less than the shortage, the remaining shortage is left unfilled.
-- Items with `MOQ` empty/zero get no PO allocation.
+- Find the first shortage month by running `TOTAL STOCK - OST CPO` down through the FC columns month by month. The first month where the running stock goes below zero is the start index.
+- From that index onward, each PO ETA column corresponds to the FC month at the same index (FC month = PO ETA month + offset days):
+  - If equivalent FC qty `<= MOQ` → PO qty = `MOQ`.
+  - If equivalent FC qty `> MOQ` → PO qty = `MOQ + ceil((FC - MOQ) / SPQ) × SPQ`.
+  - FC qty `0` leaves that PO month blank.
+- Stop allocating once the cumulative PO quantity covers the negative `BAL STOCK` (`abs(bal_stock)`).
+- If the item has **no FC in any month** (forecast or GRP) but `TOTAL STOCK - OST CPO < 0`, the shortage is placed in the **first** PO ETA month using the same MOQ/SPQ rule (if shortage `<= MOQ` → `MOQ`; else `MOQ + ceil((shortage - MOQ) / SPQ) × SPQ`).
+- If SPQ is empty/zero, SPQ falls back to MOQ.
 - `TOTAL PO` is the sum of the allocated PO columns.
 
 All source queries use `PPO2_BSGRP` / `ITRN_BSGRP` / `SSO2_BSGRP = SME3IIZMRI` on `sqlsrv_mega_exim` (`VMI_EXIM`).
@@ -163,9 +167,9 @@ All source queries use `PPO2_BSGRP` / `ITRN_BSGRP` / `SSO2_BSGRP = SME3IIZMRI` o
         "fc_2027_01": 0,
         "total_cpo_fc": 159000,
         "bal_stock": -159000,
-        "po_2027_05": 201000,
+        "po_2026_10": 201000,
         "total_po": 201000,
-        "remark": ""
+        "remark": "Need to prepare"
       }
     ],
     "totals": {
@@ -177,7 +181,7 @@ All source queries use `PPO2_BSGRP` / `ITRN_BSGRP` / `SSO2_BSGRP = SME3IIZMRI` o
       "total_cpo_fc": 0,
       "bal_stock": 0,
       "total_po": 0,
-      "remark_count": 0
+      "remark_count": 1
     }
   }
 }
@@ -208,5 +212,5 @@ Download action:
 
 - FC columns come from the forecast file’s Latest block. GRP is only used for months beyond that block.
 - If `fc_month` exceeds the forecast months and no GRP file is supplied, the API returns a validation error.
-- PO QTY ETA HHE is computed with one MOQ per ETA month from the last month backwards, stopping when the shortage is covered. Any remaining shortage is left unfilled.
+- PO QTY ETA HHE sizes each month from the first shortage month onward using the equivalent FC qty and MOQ/SPQ. If an item has no FC but a CPO shortage, the adjusted shortage goes in the first PO ETA month.
 - No separate MRP/As-of form fields are required; both dates default to the run date.

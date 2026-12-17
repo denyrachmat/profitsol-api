@@ -1,5 +1,8 @@
 * text=auto
 
+*.sh text eol=lf
+rpa-bridge/deploy/*.service text eol=lf
+
 *.blade.php diff=html
 *.css diff=css
 *.html diff=html

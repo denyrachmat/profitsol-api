@@ -25,7 +25,7 @@ class YeidPoAdvanceService
 
     private const LEAD_TIME_FIELD = 14642;
 
-    private const REMARK_LT_THRESHOLD = 132;
+    private const REMARK_LT_THRESHOLD = 136;
 
     private const MAX_FILES = 10;
 
@@ -229,10 +229,12 @@ class YeidPoAdvanceService
             ];
 
             $fcTotal = 0.0;
+            $fcMonthQuantities = [];
             foreach ($monthKeys as $monthKey) {
                 $field = $this->monthField('fc', $monthKey);
                 $quantity = $this->number($fcMonthValues[$monthKey] ?? 0);
                 $row[$field] = $quantity;
+                $fcMonthQuantities[] = $quantity;
                 $fcTotal += $quantity;
             }
 
@@ -240,18 +242,67 @@ class YeidPoAdvanceService
             $row['total_cpo_fc'] = $totalCpoFc;
             $row['bal_stock'] = $this->number($totalStock - $totalCpoFc);
 
-            // PO QTY ETA HHE: one MOQ per ETA month, starting from the last
-            // ETA month and walking backwards until the shortage is covered.
-            $poValues = [];
-            $remaining = $row['bal_stock'] < 0 ? abs((float) $row['bal_stock']) : 0.0;
-            $moq = $row['moq'];
+            // PO QTY ETA HHE:
+            // 1. Run total stock - OST CPO down through FC months to find the
+            //    first month where stock becomes negative.
+            // 2. From that month onward, size each PO ETA month from the FC
+            //    quantity of the equivalent FC month: MOQ when FC <= MOQ,
+            //    otherwise MOQ + SPQ multiples until it covers FC. Stop once
+            //    cumulative PO covers the negative BAL STOCK.
+            // 3. If the item has no FC in any month but CPO creates a shortage,
+            //    put the MOQ/SPQ-adjusted shortage in the first PO ETA month.
+            $poValues = array_fill(0, count($poMonthKeys), null);
+            $moqValue = is_numeric($row['moq']) ? (float) $row['moq'] : 0.0;
+            $spqValue = is_numeric($row['spq']) ? (float) $row['spq'] : 0.0;
+            $availableStock = (float) $totalStock - (float) $ostCpo;
 
-            if ($remaining > 0 && is_numeric($moq) && (float) $moq > 0) {
-                $moqValue = $this->number($moq);
+            $hasForecastQty = false;
+            foreach ($fcMonthQuantities as $quantity) {
+                if ($quantity > 0) {
+                    $hasForecastQty = true;
+                    break;
+                }
+            }
 
-                for ($index = count($poMonthKeys) - 1; $index >= 0 && $remaining > 0; $index--) {
-                    $poValues[$index] = $moqValue;
-                    $remaining -= $moqValue;
+            if ($hasForecastQty) {
+                $firstShortageIndex = null;
+
+                if ($availableStock < 0) {
+                    $firstShortageIndex = 0;
+                } else {
+                    $runningStock = $availableStock;
+                    foreach ($fcMonthQuantities as $index => $quantity) {
+                        $runningStock -= $quantity;
+                        if ($runningStock < 0) {
+                            $firstShortageIndex = $index;
+                            break;
+                        }
+                    }
+                }
+
+                if ($firstShortageIndex !== null) {
+                    $monthCount = count($fcMonthQuantities);
+                    $remainingShortage = $row['bal_stock'] < 0 ? abs((float) $row['bal_stock']) : 0.0;
+
+                    for ($index = $firstShortageIndex; $index < $monthCount && $remainingShortage > 0; $index++) {
+                        $demand = (float) $fcMonthQuantities[$index];
+                        if ($demand <= 0) {
+                            continue;
+                        }
+
+                        $poQty = $this->calculatePoQuantity($demand, $moqValue, $spqValue);
+                        if ($poQty === null) {
+                            continue;
+                        }
+
+                        $poValues[$index] = $poQty;
+                        $remainingShortage -= $poQty;
+                    }
+                }
+            } elseif ($availableStock < 0) {
+                $poQty = $this->calculatePoQuantity(abs($availableStock), $moqValue, $spqValue);
+                if ($poQty !== null) {
+                    $poValues[0] = $poQty;
                 }
             }
 
@@ -265,7 +316,7 @@ class YeidPoAdvanceService
             }
             $row['total_po'] = $this->number($poTotal);
 
-            $row['remark'] = ($row['bal_stock'] > 0 && $supLt !== null && $supLt > self::REMARK_LT_THRESHOLD)
+            $row['remark'] = ($supLt !== null && $supLt > self::REMARK_LT_THRESHOLD)
                 ? 'Need to prepare'
                 : '';
 
@@ -1072,6 +1123,30 @@ class YeidPoAdvanceService
         }
 
         return $letters;
+    }
+
+    private function calculatePoQuantity(float $demand, float $moq, float $spq): int|float|null
+    {
+        if ($demand <= 0) {
+            return null;
+        }
+
+        if ($moq <= 0 && $spq <= 0) {
+            return null;
+        }
+
+        if ($moq <= 0) {
+            return $this->number(ceil($demand / $spq) * $spq);
+        }
+
+        if ($demand <= $moq) {
+            return $this->number($moq);
+        }
+
+        // Start from MOQ and add SPQ multiples until the quantity covers demand.
+        $step = $spq > 0 ? $spq : $moq;
+
+        return $this->number($moq + ceil(($demand - $moq) / $step) * $step);
     }
 
     private function number(mixed $value): int|float
