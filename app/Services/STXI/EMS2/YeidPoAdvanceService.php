@@ -247,7 +247,8 @@ class YeidPoAdvanceService
             //    first month where stock becomes negative.
             // 2. From that month onward, size each PO ETA month from the FC
             //    quantity of the equivalent FC month: MOQ when FC <= MOQ,
-            //    otherwise MOQ + SPQ multiples until it covers FC.
+            //    otherwise MOQ + SPQ multiples until it covers FC. Stop once
+            //    cumulative PO covers the negative BAL STOCK.
             // 3. If the item has no FC in any month but CPO creates a shortage,
             //    put the MOQ/SPQ-adjusted shortage in the first PO ETA month.
             $poValues = array_fill(0, count($poMonthKeys), null);
@@ -281,16 +282,21 @@ class YeidPoAdvanceService
 
                 if ($firstShortageIndex !== null) {
                     $monthCount = count($fcMonthQuantities);
-                    for ($index = $firstShortageIndex; $index < $monthCount; $index++) {
+                    $remainingShortage = $row['bal_stock'] < 0 ? abs((float) $row['bal_stock']) : 0.0;
+
+                    for ($index = $firstShortageIndex; $index < $monthCount && $remainingShortage > 0; $index++) {
                         $demand = (float) $fcMonthQuantities[$index];
                         if ($demand <= 0) {
                             continue;
                         }
 
                         $poQty = $this->calculatePoQuantity($demand, $moqValue, $spqValue);
-                        if ($poQty !== null) {
-                            $poValues[$index] = $poQty;
+                        if ($poQty === null) {
+                            continue;
                         }
+
+                        $poValues[$index] = $poQty;
+                        $remainingShortage -= $poQty;
                     }
                 }
             } elseif ($availableStock < 0) {

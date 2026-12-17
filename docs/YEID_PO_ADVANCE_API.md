@@ -102,6 +102,7 @@ When multiple forecast files are selected, the `_YYYYMMDD` filename date decides
   - If equivalent FC qty `<= MOQ` → PO qty = `MOQ`.
   - If equivalent FC qty `> MOQ` → PO qty = `MOQ + ceil((FC - MOQ) / SPQ) × SPQ`.
   - FC qty `0` leaves that PO month blank.
+- Stop allocating once the cumulative PO quantity covers the negative `BAL STOCK` (`abs(bal_stock)`).
 - If the item has **no FC in any month** (forecast or GRP) but `TOTAL STOCK - OST CPO < 0`, the shortage is placed in the **first** PO ETA month using the same MOQ/SPQ rule (if shortage `<= MOQ` → `MOQ`; else `MOQ + ceil((shortage - MOQ) / SPQ) × SPQ`).
 - If SPQ is empty/zero, SPQ falls back to MOQ.
 - `TOTAL PO` is the sum of the allocated PO columns.
