@@ -6,6 +6,9 @@ use App\Support\Installer;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Facades\Schema;
+use App\Models\User;
+use Illuminate\Support\Facades\Hash;
 
 class InstallController extends Controller
 {
@@ -195,12 +198,30 @@ class InstallController extends Controller
                 ->with('error', '.env not found. Complete step 2 first.');
         }
 
-        return view('install.run', ['step' => 3]);
+        return view('install.run', [
+            'step' => 3,
+            'hasUsers' => Schema::hasTable('users') && \App\Models\User::query()->exists(),
+        ]);
     }
 
     public function execute(Request $request)
     {
         $log = [];
+
+        $hasUsers = Schema::hasTable('users') && \App\Models\User::query()->exists();
+        $admin = null;
+        if (!$hasUsers) {
+            $data = $request->validate([
+                'admin_username' => 'required|string|max:100',
+                'admin_email' => 'required|email|max:255',
+                'admin_password' => 'required|string|min:8|confirmed',
+            ], [], [
+                'admin_username' => 'admin username',
+                'admin_email' => 'admin email',
+                'admin_password' => 'admin password',
+            ]);
+            $admin = $data;
+        }
 
         try {
             Artisan::call('migrate', ['--force' => true]);
@@ -219,6 +240,19 @@ class InstallController extends Controller
         } catch (\Throwable $e) {
             // Non-fatal on shared hosting / Windows — keep going.
             $log[] = 'storage:link warning: '.$e->getMessage();
+        }
+
+        if ($admin !== null) {
+            $user = User::create([
+                'username' => $admin['admin_username'],
+                'email' => $admin['admin_email'],
+                'password' => Hash::make($admin['admin_password']),
+                'email_verified_at' => now(),
+                'is_ms_checking' => 0,
+                'is_mobileacc' => 0,
+            ]);
+            $log[] = '--- first admin created ---';
+            $log[] = 'username: '.$user->username.' (id '.$user->id.')';
         }
 
         Installer::markInstalled(['app_url' => env('APP_URL')]);
