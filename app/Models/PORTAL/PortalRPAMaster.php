@@ -45,4 +45,9 @@ class PortalRPAMaster extends Model
         return $this->hasMany(PortalRPACmdDet::class, 'prcd_prpdid', 'id');
     }
 
+    public function rpaHistories()
+    {
+        return $this->hasMany(PortalRPAHist::class, 'prh_prmid', 'id');
+    }
+
 }

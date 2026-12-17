@@ -1125,7 +1125,7 @@ class FormController extends BaseController
         }
 
         // RPA - bulk aware
-        if (($checkSetup['isRPA'] ?? 0) == 1) {
+        if (($checkSetup['isRPA'] ?? 0) == 1 && !empty(($checkSetup['rpaId'] ?? [])['id'])) {
             if ($isBulk && $bulkMode === 'skip') {
                 // skip RPA for bulk
             } elseif ($isBulk && $bulkMode === 'perRow') {

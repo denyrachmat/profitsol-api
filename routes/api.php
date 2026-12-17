@@ -471,13 +471,23 @@ Route::group(['prefix' => 'mrs'], function () {
 });
 
 Route::group(['prefix' => 'rpa'], function () {
-    Route::resource('rpaMaster', RPAMasterController::class);
-    Route::get('rpaMaster/{id}', [RPAMasterController::class, 'show']);
+    Route::get('rpaMaster', [RPAMasterController::class, 'index']);
     Route::post('rpaMaster', [RPAMasterController::class, 'store']);
+    Route::get('rpaMaster/{id}', [RPAMasterController::class, 'show']);
     Route::put('rpaMaster/{id}', [RPAMasterController::class, 'update']);
     Route::delete('rpaMaster/{id}', [RPAMasterController::class, 'destroy']);
 
-    Route::resource('rpaHist', \App\Http\Controllers\API\RPA\RPAHistController::class);
+    Route::get('rpaHist', [\App\Http\Controllers\API\RPA\RPAHistController::class, 'index']);
+    Route::get('rpaHist/{id}', [\App\Http\Controllers\API\RPA\RPAHistController::class, 'show']);
+
+    Route::middleware(['rpa.callback'])->group(function () {
+        Route::post('rpaHist', [\App\Http\Controllers\API\RPA\RPAHistController::class, 'store']);
+        Route::put('rpaHist/{id}', [\App\Http\Controllers\API\RPA\RPAHistController::class, 'update']);
+        Route::patch('rpaHist/{id}', [\App\Http\Controllers\API\RPA\RPAHistController::class, 'update']);
+        Route::delete('rpaHist/{id}', [\App\Http\Controllers\API\RPA\RPAHistController::class, 'destroy']);
+        Route::post('rpaHist/{id}/callback', [\App\Http\Controllers\API\RPA\RPAHistController::class, 'callback']);
+        Route::post('callback', [\App\Http\Controllers\API\RPA\RPAHistController::class, 'callback']);
+    });
 });
 
 // Custom API For STXI
