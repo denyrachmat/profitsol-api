@@ -13,8 +13,8 @@ return new class extends Migration
      */
     public function up(): void
     {
-        $this->widen('pnm_action_url', 'nvarchar(max)');
-        $this->widen('pnm_title', 'nvarchar(max)');
+        $this->widen('pnm_action_url', 'nvarchar(max)', 'text');
+        $this->widen('pnm_title', 'nvarchar(max)', 'text');
     }
 
     public function down(): void
@@ -22,12 +22,23 @@ return new class extends Migration
         // Widening is intentionally not reversed; narrowing could truncate data.
     }
 
-    private function widen(string $column, string $type): void
+    private function widen(string $column, string $sqlServerType, string $genericType): void
     {
         $table = 'portal_notif_mstr';
 
         if (!Schema::connection('sqlsrv')->hasTable($table)
             || !Schema::connection('sqlsrv')->hasColumn($table, $column)) {
+            return;
+        }
+
+        $driver = DB::connection('sqlsrv')->getDriverName();
+
+        if ($driver !== 'sqlsrv') {
+            // ponytail: mysql/pgsql/sqlite — Laravel's change() handles the cast.
+            Schema::connection('sqlsrv')->table($table, function ($t) use ($column) {
+                $t->text($column)->nullable()->change();
+            });
+
             return;
         }
 
@@ -39,7 +50,7 @@ return new class extends Migration
         $nullability = ($meta && strtoupper((string) $meta->IS_NULLABLE) === 'NO') ? 'NOT NULL' : 'NULL';
 
         DB::connection('sqlsrv')->statement(
-            "ALTER TABLE [{$table}] ALTER COLUMN [{$column}] {$type} {$nullability}"
+            "ALTER TABLE [{$table}] ALTER COLUMN [{$column}] {$sqlServerType} {$nullability}"
         );
     }
 };

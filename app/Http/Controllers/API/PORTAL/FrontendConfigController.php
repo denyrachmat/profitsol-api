@@ -18,6 +18,11 @@ class FrontendConfigController extends BaseController
         return ['APP_LOGO', 'MS_AUTHORITY', 'GRAPH_API', 'SHAREPOINT_URL', 'SOCKET_URL', 'INTRANET_URL'];
     }
 
+    protected function switchKeys(): array
+    {
+        return ['MS_LOGIN_ENABLED', 'GOOGLE_LOGIN_ENABLED'];
+    }
+
     protected function defaults(): array
     {
         return (array) config('portal_fe.defaults', []);
@@ -40,6 +45,10 @@ class FrontendConfigController extends BaseController
     {
         $rules = [];
         foreach ($this->allowedKeys() as $key) {
+            if (in_array($key, $this->switchKeys(), true)) {
+                $rules[$key] = 'nullable|in:0,1';
+                continue;
+            }
             $rule = 'nullable|string|max:2048';
             if (in_array($key, $this->urlKeys(), true)) {
                 $rule .= '|url:http,https';
@@ -50,11 +59,19 @@ class FrontendConfigController extends BaseController
         return $rules;
     }
 
-    public function globalConfig()
+    public function globalConfig(Request $request)
     {
-        $defaults = $this->filterConfig($this->defaults());
+        $effective = $this->defaults();
 
-        return $this->handleResponse($defaults, 'Data Found');
+        $domainId = $request->query('domain_id');
+        if (is_numeric($domainId)) {
+            $domain = PortalDomain::find((int) $domainId);
+            if ($domain) {
+                $effective = array_merge($effective, $this->filterConfig((array) ($domain->pd_fe_config ?? [])));
+            }
+        }
+
+        return $this->handleResponse($this->filterConfig($effective), 'Data Found');
     }
 
     public function show(string $id)

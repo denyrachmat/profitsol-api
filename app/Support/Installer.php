@@ -57,12 +57,43 @@ class Installer
                 'default_driver' => 'sqlsrv',
                 'default_database' => 'STX_AMS',
             ],
+            'kanban' => [
+                'label' => 'Kanban',
+                'prefix' => 'DB_KANBAN_',
+                'connection' => 'sqlsrv_kanban',
+                'default_driver' => 'sqlsrv',
+                'default_database' => 'STX_KANBAN',
+            ],
         ];
     }
 
     public static function supportedDrivers(): array
     {
         return ['sqlsrv', 'mysql', 'pgsql', 'sqlite'];
+    }
+
+    /** Extensions each driver needs — used to auto-detect what this server can run. */
+    public static function driverExtensions(): array
+    {
+        return [
+            'sqlsrv' => 'pdo_sqlsrv',
+            'mysql' => 'pdo_mysql',
+            'pgsql' => 'pdo_pgsql',
+            'sqlite' => 'pdo_sqlite',
+        ];
+    }
+
+    /** Drivers whose PHP extension is actually loaded on this server. */
+    public static function availableDrivers(): array
+    {
+        $available = [];
+        foreach (static::driverExtensions() as $driver => $ext) {
+            if (extension_loaded($ext)) {
+                $available[] = $driver;
+            }
+        }
+
+        return $available;
     }
 
     public static function lockPath(): string
@@ -235,8 +266,11 @@ class Installer
     public static function writeEnv(array $values): void
     {
         $basePath = base_path();
-        $example = $basePath.DIRECTORY_SEPARATOR.'.env.example';
         $target = $basePath.DIRECTORY_SEPARATOR.'.env';
+        // Merge into an existing .env so keys the wizard does not manage survive.
+        $example = file_exists($target)
+            ? $target
+            : $basePath.DIRECTORY_SEPARATOR.'.env.example';
 
         if (!is_readable($example)) {
             throw new \RuntimeException('.env.example not found or not readable.');

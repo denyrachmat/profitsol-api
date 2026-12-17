@@ -15,6 +15,7 @@ use Illuminate\Contracts\Hashing\Hasher as HasherContract;
 use App\Models\PORTAL\PortalEduDet;
 use App\Models\User;
 use App\Models\PORTAL\PortalApp;
+use App\Services\Portal\MsTokenVerifier;
 use App\Traits\PORTAL\GencodeTraits;
 
 class AuthController extends BaseController
@@ -56,10 +57,51 @@ class AuthController extends BaseController
             return $this->handleError($validator->errors());
         }
 
+        // MS login: the ID token must verify (signature via JWKS, aud, iss, exp)
+        // and its user claim must name the requested username. No bypass.
+        $msVerified = false;
+        if ($request->isMSLogin) {
+            $idToken = $request->input('ms_id_token');
+
+            if (!is_string($idToken) || $idToken === '') {
+                return $this->handleError([
+                    'ms_id_token' => ["Microsoft ID token is required !"]
+                ], [], 401);
+            }
+
+            try {
+                $claims = app(MsTokenVerifier::class)->verify($idToken);
+            } catch (\Throwable $e) {
+                return $this->handleError([
+                    'ms_id_token' => ["Microsoft ID token is invalid !"]
+                ], [], 401);
+            }
+
+            $claimUsername = $claims['preferred_username']
+                ?? $claims['upn']
+                ?? $claims['email']
+                ?? null;
+
+            if (!is_string($claimUsername) || strcasecmp($claimUsername, (string) $request->username) !== 0) {
+                return $this->handleError([
+                    'username' => ["Username does not match the Microsoft account !"]
+                ], [], 401);
+            }
+
+            $msVerified = true;
+        }
+
         $attemptUsername = Auth::attempt(['username' => $request->username, 'password' => $request->password]);
         $attmeptEmail = Auth::attempt(['email' => $request->username, 'password' => $request->password]);
-        if (($attemptUsername || $attmeptEmail) || $request->isMSLogin) {
+        if ($attemptUsername || $attmeptEmail || $msVerified) {
             $cekUser = User::where('username', $request->username)->first();
+
+            if (!$cekUser) {
+                return $this->handleError([
+                    'username' => ["User not found !"]
+                ], [], 401);
+            }
+
             Auth::loginUsingId($cekUser->id, $request->has('remember') && $request->remember);
 
             if ($cekUser->is_ms_checking == 1 && $request->isMSLogin !== true && $request->is_mobile !== 1) {

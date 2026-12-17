@@ -32,6 +32,9 @@ return [
         'SOCKET_URL',
         'INTRANET_URL',
         'VAPID_KEY',
+        'MS_LOGIN_ENABLED',
+        'GOOGLE_LOGIN_ENABLED',
+        'GOOGLE_CLIENT_ID',
     ],
 
     /*
@@ -49,6 +52,9 @@ return [
         'SOCKET_URL' => env('FE_SOCKET_URL', ''),
         'INTRANET_URL' => env('FE_INTRANET_URL', ''),
         'VAPID_KEY' => env('FE_VAPID_KEY', ''),
+        'MS_LOGIN_ENABLED' => env('FE_MS_LOGIN_ENABLED', '0'),
+        'GOOGLE_LOGIN_ENABLED' => env('FE_GOOGLE_LOGIN_ENABLED', '0'),
+        'GOOGLE_CLIENT_ID' => env('FE_GOOGLE_CLIENT_ID', ''),
     ],
 
 ];

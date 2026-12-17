@@ -37,7 +37,7 @@ class InstallController extends Controller
 
         return view('install.database', [
             'step' => 2,
-            'drivers' => Installer::supportedDrivers(),
+            'drivers' => array_values(array_intersect(Installer::supportedDrivers(), Installer::availableDrivers())),
             'groups' => Installer::coreDatabases(),
             'env' => $env,
         ]);
@@ -284,10 +284,29 @@ class InstallController extends Controller
                     ? $legacy
                     : $group['default_driver'];
             }
+            $origDriver = $driver;
+            // Only offer drivers whose PHP extension is loaded here.
+            $available = array_values(array_intersect(
+                Installer::supportedDrivers(),
+                Installer::availableDrivers()
+            ));
+            if ($available && !in_array($driver, $available, true)) {
+                $driver = $available[0];
+            }
             $env[$p.'DRIVER'] = $driver;
 
             // The connection name itself stays stable (hardcoded in the app).
             $env[$p.'CONNECTION'] = $group['connection'];
+
+            $defaultPorts = ['sqlsrv' => '1433', 'mysql' => '3306', 'pgsql' => '5432', 'sqlite' => ''];
+            if ($driver !== $origDriver) {
+                // Driver was switched by auto-detect — stale sqlsrv host/port would be useless.
+                $env[$p.'HOST'] = '127.0.0.1';
+                $env[$p.'PORT'] = $defaultPorts[$driver] ?? '';
+                $env[$p.'DATABASE'] = '';
+                $env[$p.'USERNAME'] = '';
+                $env[$p.'PASSWORD'] = '';
+            }
 
             $env[$p.'HOST'] = $env[$p.'HOST'] ?? ($env['DB_HOST'] ?? '127.0.0.1');
             $env[$p.'PORT'] = $env[$p.'PORT'] ?? ($env['DB_PORT'] ?? '1433');
