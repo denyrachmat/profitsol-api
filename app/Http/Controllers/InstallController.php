@@ -82,6 +82,9 @@ class InstallController extends Controller
             'app_url' => 'required|url|max:255',
             'app_env' => 'required|in:local,production',
             'frontend_config' => 'nullable|array',
+            'rpa_url' => 'nullable|url:http,https|max:255',
+            'rpa_bridge_key' => 'nullable|string|max:255',
+            'rpa_callback_key' => 'nullable|string|max:255',
         ];
         $frontendEnvKeys = [
             'APP_NAME' => 'FE_APP_NAME',
@@ -170,6 +173,9 @@ class InstallController extends Controller
         if (empty($values['FE_APP_NAME'])) {
             $values['FE_APP_NAME'] = $data['app_name'];
         }
+        $values['RPA_URL'] = ($data['rpa_url'] ?? null) ?: 'http://127.0.0.1:5000/run-robot';
+        $values['RPA_BRIDGE_KEY'] = $data['rpa_bridge_key'] ?? '';
+        $values['RPA_CALLBACK_KEY'] = $data['rpa_callback_key'] ?? '';
 
         try {
             Installer::writeEnv($values);
@@ -359,6 +365,9 @@ class InstallController extends Controller
         $env['FE_SOCKET_URL'] = $env['FE_SOCKET_URL'] ?? '';
         $env['FE_INTRANET_URL'] = $env['FE_INTRANET_URL'] ?? '';
         $env['FE_VAPID_KEY'] = $env['FE_VAPID_KEY'] ?? '';
+        $env['RPA_URL'] = $env['RPA_URL'] ?? 'http://127.0.0.1:5000/run-robot';
+        $env['RPA_BRIDGE_KEY'] = $env['RPA_BRIDGE_KEY'] ?? '';
+        $env['RPA_CALLBACK_KEY'] = $env['RPA_CALLBACK_KEY'] ?? '';
 
         foreach (Installer::coreDatabases() as $group) {
             $p = $group['prefix'];
