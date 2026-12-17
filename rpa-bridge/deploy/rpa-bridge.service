@@ -1,0 +1,17 @@
+[Unit]
+Description=STX RPA Bridge (FastAPI)
+After=network.target
+
+[Service]
+Type=simple
+# Adjust User/Group and paths to match where you deploy rpa-bridge.
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/rpa-bridge
+ExecStart=/opt/rpa-bridge/.venv/bin/python /opt/rpa-bridge/run_bridge.py
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
