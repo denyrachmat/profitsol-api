@@ -13,6 +13,10 @@ class CreateCmsFormEvent extends Migration
      */
     public function up()
     {
+        if (Schema::connection('sqlsrv_cms')->hasTable('cms_form_event')) {
+            return;
+        }
+
         Schema::connection('sqlsrv_cms')->create('cms_form_event', function (Blueprint $table) {
             $table->id();
             $table->string('p_u_username');

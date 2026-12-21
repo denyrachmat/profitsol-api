@@ -12,7 +12,7 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('portal_domain', function (Blueprint $table) {
-            $table->boolean('pd_is_cms')->default(false)->after('pd_is_active')->comment('Indicates if the domain is a CMS domain');
+            $table->boolean('pd_is_cms')->default(false)->comment('Indicates if the domain is a CMS domain');
         });
     }
 

@@ -11,9 +11,11 @@ return new class extends Migration
      */
     public function up(): void
     {
-        Schema::connection('sqlsrv_dms')->table('dms_doc_folder_user_share_map', function (Blueprint $table) {
-            $table->string('ddfus_token');
-        });
+        if (!Schema::connection('sqlsrv_dms')->hasColumn('dms_doc_folder_user_share_map', 'ddfus_token')) {
+            Schema::connection('sqlsrv_dms')->table('dms_doc_folder_user_share_map', function (Blueprint $table) {
+                $table->string('ddfus_token')->nullable();
+            });
+        }
     }
 
     /**
@@ -21,8 +23,10 @@ return new class extends Migration
      */
     public function down(): void
     {
-        Schema::connection('sqlsrv_dms')->table('dms_doc_folder_user_share_map', function (Blueprint $table) {
-            $table->string('ddfus_token');
-        });
+        if (Schema::connection('sqlsrv_dms')->hasColumn('dms_doc_folder_user_share_map', 'ddfus_token')) {
+            Schema::connection('sqlsrv_dms')->table('dms_doc_folder_user_share_map', function (Blueprint $table) {
+                $table->dropColumn('ddfus_token');
+            });
+        }
     }
 };

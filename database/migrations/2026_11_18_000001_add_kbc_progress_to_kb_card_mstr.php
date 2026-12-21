@@ -9,7 +9,7 @@ return new class extends Migration
     public function up(): void
     {
         Schema::connection('sqlsrv_kanban')->table('kb_card_mstr', function (Blueprint $table) {
-            $table->unsignedTinyInteger('kbc_progress')->nullable()->after('kbc_completed_at');
+            $table->unsignedTinyInteger('kbc_progress')->nullable();
         });
     }
 

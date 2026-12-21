@@ -11,9 +11,11 @@ return new class extends Migration
      */
     public function up(): void
     {
-        Schema::connection('sqlsrv_dms')->table('dms_folder_mstr', function (Blueprint $table) {
-            $table->string('dfm_root_mstr')->nullable();
-        });
+            if (!Schema::connection('sqlsrv_dms')->hasColumn('dms_folder_mstr', 'dfm_root_mstr')) {
+                Schema::connection('sqlsrv_dms')->table('dms_folder_mstr', function (Blueprint $table) {
+                    $table->string('dfm_root_mstr')->nullable();
+                });
+            }
     }
 
     /**

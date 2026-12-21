@@ -11,6 +11,10 @@ return new class extends Migration
      */
     public function up(): void
     {
+        if (Schema::connection('sqlsrv_ams')->hasTable('ams_apprv_mstr')) {
+            return;
+        }
+
         Schema::connection('sqlsrv_ams')->create('ams_apprv_mstr', function (Blueprint $table) {
             $table->id();
             $table->string('p_u_username');

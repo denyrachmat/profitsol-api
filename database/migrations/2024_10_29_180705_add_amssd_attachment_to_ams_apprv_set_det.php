@@ -11,9 +11,11 @@ return new class extends Migration
      */
     public function up(): void
     {
-        Schema::connection('sqlsrv_ams')->table('ams_apprv_set_det', function (Blueprint $table) {
-            $table->boolean('amssd_attachment')->default(0);
-        });
+            if (!Schema::connection('sqlsrv_ams')->hasColumn('ams_apprv_set_det', 'amssd_attachment')) {
+                Schema::connection('sqlsrv_ams')->table('ams_apprv_set_det', function (Blueprint $table) {
+                    $table->boolean('amssd_attachment')->default(0);
+                });
+            }
     }
 
     /**

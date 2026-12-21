@@ -12,7 +12,7 @@ return new class extends Migration
             // Encrypted copy of the raw key so internal callers (e.g. Ticketing)
             // can reuse a per-approval key without a manual .env entry. The
             // hash stays the source of truth for authenticating incoming calls.
-            $table->text('ak_key_encrypted')->nullable()->after('ak_key_hash');
+            $table->text('ak_key_encrypted')->nullable();
         });
     }
 

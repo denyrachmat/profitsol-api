@@ -11,6 +11,10 @@ return new class extends Migration
      */
     public function up(): void
     {
+        if (Schema::connection('sqlsrv_dms')->hasTable('dms_doc_root_mstr')) {
+            return;
+        }
+
         Schema::connection('sqlsrv_dms')->create('dms_doc_root_mstr', function (Blueprint $table) {
             $table->id();
             $table->string('ddrm_name');

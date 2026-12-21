@@ -13,6 +13,10 @@ class CreateCmsFormMultiDetTable extends Migration
      */
     public function up()
     {
+        if (Schema::connection('sqlsrv_cms')->hasTable('cms_form_multi_det')) {
+            return;
+        }
+
         Schema::connection('sqlsrv_cms')->create('cms_form_multi_det', function (Blueprint $table) {
             $table->id();
             $table->integer('cfm_id');

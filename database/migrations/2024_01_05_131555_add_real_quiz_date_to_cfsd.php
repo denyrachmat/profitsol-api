@@ -13,10 +13,16 @@ class AddRealQuizDateToCfsd extends Migration
      */
     public function up()
     {
-        Schema::connection('sqlsrv_cms')->table('cms_form_setup_det', function (Blueprint $table) {
-            $table->dateTime('cfsd_real_start_quiz')->nullable();
-            $table->dateTime('cfsd_real_end_quiz')->nullable();
-        });
+            if (!Schema::connection('sqlsrv_cms')->hasColumn('cms_form_setup_det', 'cfsd_real_start_quiz')) {
+                Schema::connection('sqlsrv_cms')->table('cms_form_setup_det', function (Blueprint $table) {
+                    $table->dateTime('cfsd_real_start_quiz')->nullable();
+                });
+            }
+            if (!Schema::connection('sqlsrv_cms')->hasColumn('cms_form_setup_det', 'cfsd_real_end_quiz')) {
+                Schema::connection('sqlsrv_cms')->table('cms_form_setup_det', function (Blueprint $table) {
+                    $table->dateTime('cfsd_real_end_quiz')->nullable();
+                });
+            }
     }
 
     /**

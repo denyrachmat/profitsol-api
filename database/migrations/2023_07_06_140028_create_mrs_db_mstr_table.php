@@ -13,6 +13,10 @@ class CreateMrsDbMstrTable extends Migration
      */
     public function up()
     {
+        if (Schema::connection('sqlsrv_mrs')->hasTable('mrs_db_mstr')) {
+            return;
+        }
+
         Schema::connection('sqlsrv_mrs')->create('mrs_db_mstr', function (Blueprint $table) {
             $table->id();
             $table->string('p_u_username');

@@ -13,6 +13,10 @@ class CreateCmsFormShareDetTable extends Migration
      */
     public function up()
     {
+        if (Schema::connection('sqlsrv_cms')->hasTable('cms_form_share_det')) {
+            return;
+        }
+
         Schema::connection('sqlsrv_cms')->create('cms_form_share_det', function (Blueprint $table) {
             $table->id();
             $table->integer('cfmt_id');

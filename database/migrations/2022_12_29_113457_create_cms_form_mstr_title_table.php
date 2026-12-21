@@ -13,6 +13,10 @@ class CreateCmsFormMstrTitleTable extends Migration
      */
     public function up()
     {
+        if (Schema::connection('sqlsrv_cms')->hasTable('cms_form_mstr_title')) {
+            return;
+        }
+
         Schema::connection('sqlsrv_cms')->create('cms_form_mstr_title', function (Blueprint $table) {
             $table->id();
             $table->string('p_u_username')->nullable();

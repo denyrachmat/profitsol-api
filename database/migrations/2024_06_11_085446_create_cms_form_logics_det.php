@@ -11,6 +11,10 @@ return new class extends Migration
      */
     public function up(): void
     {
+        if (Schema::connection('sqlsrv_cms')->hasTable('cms_form_logics_det')) {
+            return;
+        }
+
         Schema::connection('sqlsrv_cms')->create('cms_form_logics_det', function (Blueprint $table) {
             $table->id();
             $table->integer('cfm_id');

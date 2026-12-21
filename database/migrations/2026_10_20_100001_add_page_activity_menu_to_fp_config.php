@@ -28,7 +28,6 @@ return new class extends Migration
                 'pgm_desc3' => null,
                 'pgm_created_by' => 'system',
                 'pgm_parent' => null,
-                'pgm_order' => null,
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
@@ -68,7 +67,6 @@ return new class extends Migration
                 'pgm_desc3' => null,
                 'pgm_created_by' => 'system',
                 'pgm_parent' => null,
-                'pgm_order' => null,
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);

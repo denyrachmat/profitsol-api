@@ -13,6 +13,10 @@ class CreateMrsReportColsDetTable extends Migration
      */
     public function up()
     {
+        if (Schema::connection('sqlsrv_mrs')->hasTable('mrs_report_cols_det')) {
+            return;
+        }
+
         Schema::connection('sqlsrv_mrs')->create('mrs_report_cols_det', function (Blueprint $table) {
             $table->id();
             $table->string('mrm_id');

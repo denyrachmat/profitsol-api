@@ -10,7 +10,7 @@ return new class extends Migration
     {
         Schema::connection('sqlsrv_cms')->table('cms_form_mstr_title', function (Blueprint $table) {
             $table->string('cfmt_status')->default('draft')->after('cfmt_quiz_flag');
-            $table->string('cfmt_year')->nullable()->after('cfmt_status');
+            $table->string('cfmt_year')->nullable();
         });
     }
 
