@@ -9,6 +9,8 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\Schema;
 use App\Models\User;
 use App\Models\PORTAL\PortalDomain;
+use App\Models\PORTAL\PortalRole;
+use App\Models\PORTAL\PortalRoleUserMap;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 
@@ -286,6 +288,22 @@ class InstallController extends Controller
             ]);
             $log[] = '--- first admin created ---';
             $log[] = 'username: '.$user->username.' (id '.$user->id.')';
+
+            try {
+                $role = PortalRole::firstOrCreate(
+                    ['u_username' => $user->username, 'rm_role_name' => 'Administrator'],
+                    ['rm_role_desc' => 'Portal administrator']
+                );
+                PortalRoleUserMap::firstOrCreate([
+                    'u_username' => $user->username,
+                    'rm_role_id' => $role->id,
+                ]);
+                $log[] = '--- portal administrator role assigned ---';
+                $log[] = 'role: '.$role->rm_role_name.' (id '.$role->id.')';
+            } catch (\Throwable $e) {
+                // Do not abort install: the role can still be assigned from the portal UI.
+                $log[] = 'role assign warning: '.$e->getMessage();
+            }
         }
 
         if ($domain !== null) {
