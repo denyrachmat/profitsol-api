@@ -304,6 +304,15 @@ class InstallController extends Controller
                 // Do not abort install: the role can still be assigned from the portal UI.
                 $log[] = 'role assign warning: '.$e->getMessage();
             }
+
+            try {
+                Artisan::call('db:seed', ['--class' => 'PortalEssentialSeeder', '--force' => true]);
+                $log[] = '--- portal essential seeder ---';
+                $log[] = Artisan::output();
+            } catch (\Throwable $e) {
+                // Non-fatal: the essential portal data can be re-seeded later.
+                $log[] = 'portal essential seeder warning: '.$e->getMessage();
+            }
         }
 
         if ($domain !== null) {
