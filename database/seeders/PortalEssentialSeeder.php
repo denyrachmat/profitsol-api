@@ -14,10 +14,16 @@ use Illuminate\Support\Facades\DB;
  */
 class PortalEssentialSeeder extends Seeder
 {
+    /** Retired portal menus (List of STX-I Web System / Old Portal Apps) that must never be re-seeded. */
+    private const EXCLUDED_APP_CODES = ['A005', 'A009', 'A0031', 'A0033', 'FRM-34', 'FRM-10147', 'FRM-10186'];
+
     public function run(): void
     {
         $createdApps = 0; $updatedApps = 0;
         foreach ($this->apps() as $row) {
+            if (in_array($row['am_app_code'], self::EXCLUDED_APP_CODES, true) || in_array($row['am_app_parent'] ?? null, self::EXCLUDED_APP_CODES, true)) {
+                continue;
+            }
             $key = ['am_app_code' => $row['am_app_code']];
             $exists = DB::table('portal_app_mstr')->where($key)->exists();
             DB::table('portal_app_mstr')->updateOrInsert($key, $row);
@@ -54,6 +60,9 @@ class PortalEssentialSeeder extends Seeder
         }
         $createdMap = 0; $updatedMap = 0;
         foreach ($this->adminAppCodes() as $appId => $parent) {
+            if (in_array($appId, self::EXCLUDED_APP_CODES, true) || in_array($parent, self::EXCLUDED_APP_CODES, true)) {
+                continue;
+            }
             $key = ['rm_role_id' => $role->id, 'am_app_id' => $appId];
             $exists = DB::table('portal_role_app_map')->where($key)->exists();
             DB::table('portal_role_app_map')->updateOrInsert($key, [
@@ -81,9 +90,7 @@ class PortalEssentialSeeder extends Seeder
             ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A0011', 'am_app_name' => 'Loan Create', 'am_app_desc' => 'Create loan approval', 'am_app_url' => 'loan', 'am_app_icon' => 'paid', 'am_is_drawer' => 0, 'am_app_parent' => 'A001', 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2022-07-27 03:27:41', 'updated_at' => '2022-07-27 08:47:46'],
             ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A0012', 'am_app_name' => 'Leave Create', 'am_app_desc' => 'Create paid leave permit', 'am_app_url' => 'leave', 'am_app_icon' => 'event_busy', 'am_is_drawer' => 0, 'am_app_parent' => 'A001', 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2022-07-27 03:30:40', 'updated_at' => '2022-07-27 08:48:01'],
             ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A0013', 'am_app_name' => 'Permit Create', 'am_app_desc' => 'Create permit letter for employee', 'am_app_url' => 'permit', 'am_app_icon' => 'feed', 'am_is_drawer' => 0, 'am_app_parent' => 'A001', 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2022-07-27 08:51:58', 'updated_at' => '2022-07-27 08:51:58'],
-            ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A0033', 'am_app_name' => 'Content Manager', 'am_app_desc' => 'Create Form or manage the content', 'am_app_url' => 'form', 'am_app_icon' => 'view_list', 'am_is_drawer' => 0, 'am_app_parent' => 'A003', 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2022-07-27 08:53:52', 'updated_at' => '2022-08-02 09:37:55'],
             ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A003', 'am_app_name' => 'Document Management System (DMS)', 'am_app_desc' => 'Manage approval workflow, uploaded document, etc', 'am_app_url' => 'dms', 'am_app_icon' => 'library_books', 'am_is_drawer' => 0, 'am_app_parent' => null, 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2022-07-27 09:18:27', 'updated_at' => '2022-07-27 09:18:27'],
-            ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A0031', 'am_app_name' => 'DMS Old Apps', 'am_app_desc' => 'DMS Old Application', 'am_app_url' => 'http://192.168.100.32:8081/dms/#/updoc', 'am_app_icon' => 'library_books', 'am_is_drawer' => 0, 'am_app_parent' => 'A003', 'am_app_url_sec' => 'https://192.168.100.32/old_app/dms/#/updoc', 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2022-08-02 09:08:29', 'updated_at' => '2022-08-02 09:08:29'],
             ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A0032', 'am_app_name' => 'Upload Document', 'am_app_desc' => 'Create folder, upload document, delete document', 'am_app_url' => 'DMS/uploadDocument', 'am_app_icon' => 'file_upload', 'am_is_drawer' => 0, 'am_app_parent' => 'A003', 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2022-08-02 09:23:16', 'updated_at' => '2022-08-02 09:23:16'],
             ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A004', 'am_app_name' => 'Management Reporting System (MRS)', 'am_app_desc' => 'Web Mega reporting', 'am_app_url' => 'MRS/indexMRS', 'am_app_icon' => 'summarize', 'am_is_drawer' => 0, 'am_app_parent' => null, 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2022-08-02 09:27:04', 'updated_at' => '2023-07-08 16:28:31'],
             ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A006', 'am_app_name' => 'Content Management System (CMS)', 'am_app_desc' => 'Create a form, content, for any apps', 'am_app_url' => 'cms', 'am_app_icon' => 'extension', 'am_is_drawer' => 0, 'am_app_parent' => null, 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2022-08-02 10:49:02', 'updated_at' => '2022-10-12 16:07:09'],
@@ -95,7 +102,6 @@ class PortalEssentialSeeder extends Seeder
             ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A0071', 'am_app_name' => 'Training List', 'am_app_desc' => 'List of your past training', 'am_app_url' => 'TOS/indexList', 'am_app_icon' => 'summarize', 'am_is_drawer' => 0, 'am_app_parent' => 'A007', 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2023-02-03 16:34:28', 'updated_at' => '2023-02-08 10:23:47'],
             ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A0072', 'am_app_name' => 'Training Report', 'am_app_desc' => 'Report Of Training Online', 'am_app_url' => 'TOS/TrainingReport', 'am_app_icon' => 'book', 'am_is_drawer' => 0, 'am_app_parent' => 'A007', 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2023-02-03 16:35:35', 'updated_at' => '2023-09-18 13:51:08'],
             ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A0014', 'am_app_name' => 'Overtime Request', 'am_app_desc' => 'Create new Overtime Request', 'am_app_url' => 'ESS/otRequest', 'am_app_icon' => 'more_time', 'am_is_drawer' => 0, 'am_app_parent' => 'A001', 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2023-02-08 09:07:27', 'updated_at' => '2023-02-08 09:07:27'],
-            ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'FRM-34', 'am_app_name' => 'Leave Form v1', 'am_app_desc' => 'Leave Form v1', 'am_app_url' => 'CMS/formsAsApps?linkID=EgjMfjR7Mw3rqwlfma8IVeh8vNhujB', 'am_app_icon' => null, 'am_is_drawer' => 0, 'am_app_parent' => null, 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 1, 'created_at' => '2023-09-27 15:41:11', 'updated_at' => '2025-07-03 15:30:47'],
             ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A0081', 'am_app_name' => 'Manage Approval', 'am_app_desc' => 'Approval workflow manage', 'am_app_url' => 'AMS/indexAMS', 'am_app_icon' => 'how_to_reg', 'am_is_drawer' => 0, 'am_app_parent' => 'A008', 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2023-10-10 17:02:55', 'updated_at' => '2023-10-10 17:02:55'],
             ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A0082', 'am_app_name' => 'Approval History', 'am_app_desc' => 'View of your approval workflow history', 'am_app_url' => 'AMS/approvalHist', 'am_app_icon' => 'history', 'am_is_drawer' => 0, 'am_app_parent' => 'A008', 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2024-09-30 13:07:39', 'updated_at' => '2024-10-08 10:25:28'],
             ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A0083', 'am_app_name' => 'Approval Receive', 'am_app_desc' => 'Manage bulk received approval', 'am_app_url' => 'AMS/approvalReceive', 'am_app_icon' => 'mark_as_unread', 'am_is_drawer' => 0, 'am_app_parent' => 'A008', 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2024-10-08 16:29:13', 'updated_at' => '2024-10-08 16:29:13'],
@@ -104,8 +110,6 @@ class PortalEssentialSeeder extends Seeder
             ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A0110', 'am_app_name' => 'RPA System Manager', 'am_app_desc' => 'Manage Automation Server & History', 'am_app_url' => 'RPA', 'am_app_icon' => 'smart_toy', 'am_is_drawer' => 0, 'am_app_parent' => null, 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2025-06-03 14:22:26', 'updated_at' => '2025-06-03 14:22:26'],
             ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A0111', 'am_app_name' => 'RPA Server Settings', 'am_app_desc' => 'Setup RPA Server and type', 'am_app_url' => 'RPA/RPASetupView', 'am_app_icon' => 'settings', 'am_is_drawer' => 0, 'am_app_parent' => 'A0110', 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2025-06-03 14:23:42', 'updated_at' => '2025-06-03 14:23:42'],
             ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'A0032A', 'am_app_name' => 'Document Explorer', 'am_app_desc' => 'Manage your file', 'am_app_url' => 'DMS/ExploreViewer/exploreViewerIndex', 'am_app_icon' => 'explore', 'am_is_drawer' => 0, 'am_app_parent' => 'A003', 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => 0, 'am_local_form' => 0, 'created_at' => '2025-09-10 13:47:05', 'updated_at' => '2025-09-10 13:47:05'],
-            ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'FRM-10147', 'am_app_name' => 'MRP Scheme Report (Weekly Based)', 'am_app_desc' => 'MRP Scheme Report (Weekly Based)', 'am_app_url' => 'CMS/formsAsApps?linkID=fXAwD1PSh31qZDEYHyDzvq3nI9024e', 'am_app_icon' => 'event', 'am_is_drawer' => 0, 'am_app_parent' => null, 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => null, 'am_local_form' => 1, 'created_at' => '2026-01-05 19:31:09', 'updated_at' => '2026-01-14 10:24:43'],
-            ['u_username' => 'deny-rachmat@sumitronics.co.jp', 'am_app_code' => 'FRM-10186', 'am_app_name' => 'LT Master (Lead Time for MRP Scheme)', 'am_app_desc' => 'LT Master (Lead Time for MRP Scheme)', 'am_app_url' => 'CMS/formsAsApps?linkID=Yo70LcSYfhuHlh0igM3v5bdEirJd0L', 'am_app_icon' => 'view_agenda', 'am_is_drawer' => 0, 'am_app_parent' => null, 'am_app_url_sec' => null, 'am_is_files' => 0, 'am_is_shared' => null, 'am_local_form' => 1, 'created_at' => '2026-01-13 15:29:31', 'updated_at' => '2026-01-14 10:25:17'],
         ];
     }
 
@@ -195,8 +199,6 @@ class PortalEssentialSeeder extends Seeder
             'A0034' => 'A003',
             'A0032A' => 'A003',
             'A004' => null,
-            'FRM-10147' => null,
-            'FRM-10186' => null,
             'A006' => null,
             'A0062' => 'A006',
             'A0063' => 'A006',
