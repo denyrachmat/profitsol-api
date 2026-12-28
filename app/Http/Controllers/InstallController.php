@@ -13,9 +13,13 @@ use App\Models\PORTAL\PortalRole;
 use App\Models\PORTAL\PortalRoleUserMap;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
+use Symfony\Component\Process\Process;
 
 class InstallController extends Controller
 {
+    /** Root helper that installs the Python RPA bridge and writes its .env keys. */
+    private const RPA_BRIDGE_SCRIPT = '/usr/local/bin/install-rpa-bridge.sh';
+
     /** Step 1: requirements check (WordPress-style welcome). */
     public function index()
     {
@@ -47,6 +51,7 @@ class InstallController extends Controller
             'drivers' => array_values(array_intersect(Installer::supportedDrivers(), Installer::availableDrivers())),
             'groups' => Installer::coreDatabases(),
             'env' => $env,
+            'installRpaBridge' => (bool) session('install_rpa_bridge', false),
         ]);
     }
 
@@ -84,9 +89,7 @@ class InstallController extends Controller
             'app_url' => 'required|url|max:255',
             'app_env' => 'required|in:local,production',
             'frontend_config' => 'nullable|array',
-            'rpa_url' => 'nullable|url:http,https|max:255',
-            'rpa_bridge_key' => 'nullable|string|max:255',
-            'rpa_callback_key' => 'nullable|string|max:255',
+            'install_rpa_bridge' => 'nullable|boolean',
         ];
         $frontendEnvKeys = [
             'APP_NAME' => 'FE_APP_NAME',
@@ -175,9 +178,8 @@ class InstallController extends Controller
         if (empty($values['FE_APP_NAME'])) {
             $values['FE_APP_NAME'] = $data['app_name'];
         }
-        $values['RPA_URL'] = ($data['rpa_url'] ?? null) ?: 'http://127.0.0.1:5000/run-robot';
-        $values['RPA_BRIDGE_KEY'] = $data['rpa_bridge_key'] ?? '';
-        $values['RPA_CALLBACK_KEY'] = $data['rpa_callback_key'] ?? '';
+        // RPA_URL / RPA_BRIDGE_KEY / RPA_CALLBACK_KEY are not typed in the wizard:
+        // /usr/local/bin/install-rpa-bridge.sh writes them (see execute()).
 
         try {
             Installer::writeEnv($values);
@@ -197,6 +199,7 @@ class InstallController extends Controller
         }
 
         return redirect()->route('install.run')
+            ->with('install_rpa_bridge', (bool) ($data['install_rpa_bridge'] ?? false))
             ->with('success', '.env created and APP_KEY generated. Now run the final installation step.');
     }
 
@@ -210,6 +213,7 @@ class InstallController extends Controller
 
         return view('install.run', [
             'step' => 3,
+            'installRpaBridge' => (bool) session('install_rpa_bridge', false),
             'hasUsers' => Schema::hasTable('users') && \App\Models\User::query()->exists(),
             'hasDomain' => Schema::hasTable('portal_domain') && PortalDomain::query()->exists(),
             'defaultPrefix' => $this->defaultPrefix(),
@@ -342,6 +346,24 @@ class InstallController extends Controller
             $log[] = 'name: '.$domainRow->pd_name.' (id '.$domainRow->id.')';
         }
 
+        if ($request->boolean('install_rpa_bridge')) {
+            $log[] = '--- RPA bridge (sudo -n /usr/local/bin/install-rpa-bridge.sh) ---';
+            try {
+                $process = new Process([
+                    'sudo', '-n', self::RPA_BRIDGE_SCRIPT,
+                ]);
+                $process->setTimeout(300);
+                $process->run();
+                $log[] = trim($process->getOutput()."\n".$process->getErrorOutput());
+                if (!$process->isSuccessful()) {
+                    // Non-fatal: the bridge can be installed later from the CLI.
+                    $log[] = 'RPA bridge install warning: exit code '.$process->getExitCode();
+                }
+            } catch (\Throwable $e) {
+                $log[] = 'RPA bridge install warning: '.$e->getMessage();
+            }
+        }
+
         Installer::markInstalled(['app_url' => env('APP_URL')]);
 
         return redirect()->route('install.complete')->with('install_log', $log);
@@ -392,9 +414,6 @@ class InstallController extends Controller
         $env['FE_SOCKET_URL'] = $env['FE_SOCKET_URL'] ?? '';
         $env['FE_INTRANET_URL'] = $env['FE_INTRANET_URL'] ?? '';
         $env['FE_VAPID_KEY'] = $env['FE_VAPID_KEY'] ?? '';
-        $env['RPA_URL'] = $env['RPA_URL'] ?? 'http://127.0.0.1:5000/run-robot';
-        $env['RPA_BRIDGE_KEY'] = $env['RPA_BRIDGE_KEY'] ?? '';
-        $env['RPA_CALLBACK_KEY'] = $env['RPA_CALLBACK_KEY'] ?? '';
 
         foreach (Installer::coreDatabases() as $group) {
             $p = $group['prefix'];

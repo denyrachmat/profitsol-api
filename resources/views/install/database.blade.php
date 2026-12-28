@@ -172,28 +172,12 @@
     </div>
 
     <div class="db-card">
-        <h3 class="h6">RPA bridge (optional)</h3>
-        <p class="text-muted small mb-3">The Laravel RPA module posts robot jobs to the Python bridge at <code>RPA_URL</code> (default <code>http://127.0.0.1:5000/run-robot</code>). Install the bridge from <code>rpa-bridge/</code> (<code>./setup.sh</code>) on the machine that runs the robots. Keys are shared secrets; leave empty to disable auth.</p>
-        <div class="row g-3">
-            <div class="col-md-4">
-                <label class="form-label">Bridge URL</label>
-                <input type="url" name="rpa_url" class="form-control"
-                       placeholder="http://127.0.0.1:5000/run-robot"
-                       value="{{ old('rpa_url', $env['RPA_URL'] ?? 'http://127.0.0.1:5000/run-robot') }}">
-                <div class="form-text"><code class="env-key">RPA_URL</code></div>
-            </div>
-            <div class="col-md-4">
-                <label class="form-label">Bridge key (X-RPA-Key)</label>
-                <input type="text" name="rpa_bridge_key" class="form-control"
-                       value="{{ old('rpa_bridge_key', $env['RPA_BRIDGE_KEY'] ?? '') }}">
-                <div class="form-text"><code class="env-key">RPA_BRIDGE_KEY</code> = bridge <code>BRIDGE_KEY</code></div>
-            </div>
-            <div class="col-md-4">
-                <label class="form-label">Callback key</label>
-                <input type="text" name="rpa_callback_key" class="form-control"
-                       value="{{ old('rpa_callback_key', $env['RPA_CALLBACK_KEY'] ?? '') }}">
-                <div class="form-text"><code class="env-key">RPA_CALLBACK_KEY</code> = bridge <code>CALLBACK_KEY</code></div>
-            </div>
+        <h3 class="h6">RPA bridge</h3>
+        <div class="form-check">
+            <input type="checkbox" class="form-check-input" id="install_rpa_bridge" name="install_rpa_bridge" value="1"
+                   @checked(old('install_rpa_bridge', $installRpaBridge ?? false))>
+            <label class="form-check-label" for="install_rpa_bridge">Install RPA Bridge?</label>
+            <div class="form-text">When checked, the installer runs <code>sudo -n /usr/local/bin/install-rpa-bridge.sh</code> after the migration step. That script generates the bridge keys and writes <code>RPA_URL</code> / <code>RPA_BRIDGE_KEY</code> / <code>RPA_CALLBACK_KEY</code> into <code>.env</code>, so there is nothing to type here. Leave it unchecked when the robots run on another machine.</div>
         </div>
     </div>
 

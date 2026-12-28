@@ -74,6 +74,13 @@
         </div>
     </div>
     @endif
+    <div class="form-check mb-3">
+        <input type="hidden" name="install_rpa_bridge" value="0">
+        <input type="checkbox" class="form-check-input" id="install_rpa_bridge" name="install_rpa_bridge" value="1"
+               @checked(old('install_rpa_bridge', $installRpaBridge ?? false))>
+        <label class="form-check-label" for="install_rpa_bridge">Install RPA Bridge?</label>
+        <div class="form-text">Runs <code>sudo -n /usr/local/bin/install-rpa-bridge.sh</code> (max 5 minutes). A failure is logged as a warning and does not abort the installation.</div>
+    </div>
     <div class="d-flex justify-content-between">
         <a href="{{ route('install.database') }}" class="btn btn-outline-secondary">← Back</a>
         <button type="submit" class="btn btn-success">Run migrations now</button>
