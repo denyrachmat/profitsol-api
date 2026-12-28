@@ -17,9 +17,11 @@ class PortalDomain extends Model
         'pd_img',
         'pd_base_color',
         'pd_fe_config',
+        'pd_fp_enabled',
     ];
 
     protected $casts = [
         'pd_fe_config' => 'array',
+        'pd_fp_enabled' => 'integer',
     ];
 }

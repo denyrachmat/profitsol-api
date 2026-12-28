@@ -35,6 +35,7 @@ return [
         'MS_LOGIN_ENABLED',
         'GOOGLE_LOGIN_ENABLED',
         'GOOGLE_CLIENT_ID',
+        'FP_ENABLED',
     ],
 
     /*
@@ -55,6 +56,7 @@ return [
         'MS_LOGIN_ENABLED' => env('FE_MS_LOGIN_ENABLED', '0'),
         'GOOGLE_LOGIN_ENABLED' => env('FE_GOOGLE_LOGIN_ENABLED', '0'),
         'GOOGLE_CLIENT_ID' => env('FE_GOOGLE_CLIENT_ID', ''),
+        'FP_ENABLED' => env('FE_FP_ENABLED', '0'),
     ],
 
 ];
